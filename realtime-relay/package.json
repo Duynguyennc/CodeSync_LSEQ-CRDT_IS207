@@ -1,0 +1,12 @@
+{
+  "name": "codesync-realtime-relay",
+  "version": "1.0.0",
+  "description": "Dumb WebSocket Relay Server with HS256 JWT verification for CodeSync (IS207 + NT533)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

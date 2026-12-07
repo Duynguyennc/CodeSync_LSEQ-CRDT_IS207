@@ -1,0 +1,18 @@
+# Node.js dependencies
+realtime-relay/node_modules/
+
+# Runtime email logs (keep directory structure)
+storage/mail_logs/*.json
+storage/mail_logs/*.html
+
+# Environment & secrets
+.env
+.env.*
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log
