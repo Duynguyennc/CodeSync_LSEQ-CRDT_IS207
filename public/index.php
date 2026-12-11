@@ -57,6 +57,7 @@ $router->post('/rooms/{code}/delete', [RoomController::class, 'delete']);
 $router->post('/rooms/{code}/invite', [RoomController::class, 'invite']);
 $router->post('/rooms/{code}/invitations/{id}/delete', [RoomController::class, 'deleteInvitation']);
 $router->get('/invitations/accept', [RoomController::class, 'acceptInvitation']);
+$router->post('/invitations/{id}/decline', [RoomController::class, 'declineInvitation']);
 
 // AJAX / JSON API
 $router->get('/api/rooms/search', [ApiController::class, 'searchRooms']);

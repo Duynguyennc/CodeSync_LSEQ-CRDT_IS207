@@ -9,6 +9,41 @@
     </button>
   </div>
 
+  <?php if (!empty($pendingInvitations)): ?>
+    <div class="card border-info shadow-sm mb-4">
+      <div class="card-header bg-info-subtle text-dark fw-bold d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-envelope-exclamation me-2 text-primary"></i>Lời mời tham gia phòng đang chờ (<?= count($pendingInvitations) ?>)</span>
+      </div>
+      <ul class="list-group list-group-flush">
+        <?php foreach ($pendingInvitations as $inv): ?>
+          <li class="list-group-item d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2">
+            <div>
+              <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                <span class="badge" style="background-color: <?= e($inv['badge_color']) ?>;"><?= e($inv['language_name']) ?></span>
+                <strong><?= e($inv['room_title']) ?></strong>
+                <code class="small"><?= e($inv['room_code']) ?></code>
+                <span class="badge text-bg-<?= $inv['visibility'] === 'public' ? 'success' : 'secondary' ?>"><?= e($inv['visibility']) ?></span>
+                <span class="badge text-bg-info text-dark">Quyền: <?= e($inv['permission']) ?></span>
+              </div>
+              <div class="small text-muted">
+                Được mời bởi <strong><?= e($inv['inviter_name']) ?></strong> • Hết hạn: <?= e(formatDate($inv['expires_at'])) ?>
+              </div>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+              <a href="<?= e(url('invitations/accept?token=' . urlencode($inv['token']))) ?>" class="btn btn-success btn-sm fw-semibold">
+                <i class="bi bi-check-lg me-1"></i>Chấp nhận &amp; Vào phòng
+              </a>
+              <form method="POST" action="<?= e(url('invitations/' . $inv['id'] . '/decline')) ?>" class="d-inline" onsubmit="return confirm('Từ chối lời mời tham gia phòng này?');">
+                <input type="hidden" name="_csrf" value="<?= e(Auth::csrfToken()) ?>" />
+                <button type="submit" class="btn btn-outline-danger btn-sm">Từ chối</button>
+              </form>
+            </div>
+          </li>
+        <?php endforeach; ?>
+      </ul>
+    </div>
+  <?php endif; ?>
+
   <!-- Filter & Search AJAX Bar -->
   <div class="card shadow-sm mb-4">
     <div class="card-body">

@@ -42,8 +42,17 @@ define('DB_CHARSET', 'utf8mb4');
 define('JWT_SECRET', getenv('JWT_SECRET') ?: 'codesync_is207_super_secret_key_change_in_prod_2026');
 define('JWT_TTL', 3600);
 
-// WebSocket Relay Server
-define('RELAY_WS_URL', getenv('RELAY_WS_URL') ?: 'ws://127.0.0.1:8765/ws');
+// WebSocket Relay Server (tu dong bam theo HTTP_HOST de ho tro ca localhost lan mang LAN/Wi-Fi)
+$envRelayWsUrl = getenv('RELAY_WS_URL');
+if ($envRelayWsUrl !== false && $envRelayWsUrl !== '') {
+    define('RELAY_WS_URL', $envRelayWsUrl);
+} else {
+    $wsScheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'wss' : 'ws';
+    $httpHost = $_SERVER['HTTP_HOST'] ?? '127.0.0.1';
+    $wsHost = parse_url('http://' . $httpHost, PHP_URL_HOST) ?: '127.0.0.1';
+    $relayPort = (int)(getenv('RELAY_PORT') ?: 8765);
+    define('RELAY_WS_URL', "{$wsScheme}://{$wsHost}:{$relayPort}/ws");
+}
 define('RELAY_HTTP_URL', getenv('RELAY_HTTP_URL') ?: 'http://127.0.0.1:8765');
 
 // Cau hinh Mailer ('log' luu ra storage/mail_logs de test offline; 'smtp' gui qua Gmail SMTP)

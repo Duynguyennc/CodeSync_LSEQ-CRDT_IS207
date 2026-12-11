@@ -148,6 +148,13 @@
                 <div class="d-flex align-items-center gap-2">
                   <span class="badge text-bg-<?= $inv['status'] === 'accepted' ? 'success' : ($inv['status'] === 'expired' ? 'secondary' : 'warning') ?>"><?= e($inv['status']) ?></span>
                   <?php if ($inv['status'] === 'pending'): ?>
+                    <button
+                      type="button"
+                      class="btn btn-outline-primary btn-sm py-0 px-2 btn-copy-invite"
+                      data-link="<?= e(fullUrl('invitations/accept?token=' . urlencode($inv['token']))) ?>"
+                    >
+                      <i class="bi bi-link-45deg me-1"></i>Copy Link
+                    </button>
                     <form method="POST" action="<?= e(url('rooms/' . $room['room_code'] . '/invitations/' . $inv['id'] . '/delete')) ?>" class="d-inline" onsubmit="return confirm('Thu hồi lời mời này?');">
                       <input type="hidden" name="_csrf" value="<?= e(Auth::csrfToken()) ?>" />
                       <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-2">Thu hồi</button>
@@ -238,6 +245,43 @@ $(function () {
       if (res.ok) \$row.remove();
       else alert(res.message);
     }, 'json');
+  });
+
+  function copyTextFallback(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve, reject) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        document.execCommand('copy');
+        resolve();
+      } catch (err) {
+        reject(err);
+      } finally {
+        ta.remove();
+      }
+    });
+  }
+
+  $('.btn-copy-invite').on('click', function () {
+    var \$btn = $(this);
+    var link = \$btn.data('link');
+    var origHtml = '<i class="bi bi-link-45deg me-1"></i>Copy Link';
+    copyTextFallback(link).then(function () {
+      \$btn.removeClass('btn-outline-primary').addClass('btn-success').text('Đã chép!');
+      setTimeout(function () {
+        \$btn.removeClass('btn-success').addClass('btn-outline-primary').html(origHtml);
+      }, 1800);
+    }).catch(function () {
+      window.prompt('Sao chép liên kết lời mời bên dưới:', link);
+    });
   });
 });
 </script>

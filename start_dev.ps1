@@ -70,21 +70,29 @@ Write-Host "  PHP Executable: $phpExe" -ForegroundColor Gray
 # 1. Khoi dong Node.js WebSocket Relay tren cong 8765
 $relayProc = Start-Process -FilePath "node" -ArgumentList "server.js" -WorkingDirectory $relayDir -PassThru -NoNewWindow
 
-# 2. Khoi dong PHP Built-in Server tren cong 8000
-$phpArgs = @("-S", "127.0.0.1:8000", "-t", (Join-Path $projectRoot "public"), (Join-Path $projectRoot "public\router.php"))
+# 2. Khoi dong PHP Built-in Server tren tat ca giao dien mang (0.0.0.0:8000) de may khac trong LAN/Wi-Fi truy cap duoc
+$phpArgs = @("-S", "0.0.0.0:8000", "-t", (Join-Path $projectRoot "public"), (Join-Path $projectRoot "public\router.php"))
 $phpProc = Start-Process -FilePath $phpExe -ArgumentList $phpArgs -WorkingDirectory $projectRoot -PassThru -NoNewWindow
 
 Start-Sleep -Seconds 1
+$lanIps = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Where-Object { $_.IPAddress -notmatch '^127\.|^169\.254\.' -and $_.InterfaceAlias -notmatch 'Loopback|vEthernet' } |
+    Select-Object -ExpandProperty IPAddress -Unique
+
 Write-Host ""
-Write-Host "  -> Web App (PHP MVC) : http://127.0.0.1:8000" -ForegroundColor Green
-Write-Host "  -> WebSocket Relay   : ws://127.0.0.1:8765/ws  (Health: http://127.0.0.1:8765/health)" -ForegroundColor Green
+Write-Host "  -> Web App (Local)   : http://127.0.0.1:8000" -ForegroundColor Green
+foreach ($ip in $lanIps) {
+    Write-Host "  -> Web App (LAN/WiFi): http://${ip}:8000" -ForegroundColor Green
+}
+Write-Host "  -> WebSocket Relay   : ws://0.0.0.0:8765/ws  (Health: http://127.0.0.1:8765/health)" -ForegroundColor Green
 Write-Host ""
 Write-Host "  Tai khoan demo (mat khau chung: 123456):" -ForegroundColor Yellow
 Write-Host "    * Admin : admin@codesync.uit.edu.vn"
 Write-Host "    * User 1: duynd@codesync.uit.edu.vn"
 Write-Host "    * User 2: duydnt@codesync.uit.edu.vn"
 Write-Host ""
-Write-Host "  Luu y: Dam bao MySQL (XAMPP/WAMP/Laragon) dang chay va da chay 'php database/setup_db.php'." -ForegroundColor Gray
+Write-Host "  Luu y 1: Dam bao MySQL (XAMPP/WAMP/Laragon) dang chay va da chay 'php database/setup_db.php'." -ForegroundColor Gray
+Write-Host "  Luu y 2: Neu may khac trong mang Wi-Fi khong vao duoc, hay cho phep Windows Firewall mo cong 8000 va 8765 (Private/Public)." -ForegroundColor Gray
 Write-Host "  Nhan Ctrl + C hoac dong cua so nay de dung ca 2 server." -ForegroundColor Gray
 Write-Host ""
 

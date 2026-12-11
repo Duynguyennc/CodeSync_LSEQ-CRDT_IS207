@@ -360,6 +360,30 @@ class RoomController extends Controller
         $this->redirect('rooms/' . $room['room_code'] . '/settings');
     }
 
+    public function declineInvitation(string $id): void
+    {
+        Auth::requireLogin();
+        $this->requireValidCsrf();
+
+        $invModel = new Invitation();
+        $inv = $invModel->findById((int)$id);
+        if (!$inv || $inv['status'] !== 'pending') {
+            $this->flash('warning', 'Lời mời không tồn tại hoặc đã được xử lý.');
+            $this->redirect('dashboard');
+        }
+
+        $currentEmail = strtolower(trim(Auth::user()['email'] ?? ''));
+        $inviteeEmail = strtolower(trim($inv['invitee_email'] ?? ''));
+        if (!Auth::isAdmin() && $currentEmail !== $inviteeEmail) {
+            $this->flash('danger', 'Bạn không có quyền từ chối lời mời này.');
+            $this->redirect('dashboard');
+        }
+
+        $invModel->delete((int)$inv['id']);
+        $this->flash('info', "Đã từ chối lời mời tham gia phòng '{$inv['room_title']}'.");
+        $this->redirect('dashboard');
+    }
+
     public function joinByCode(): void
     {
         $code = strtolower(trim($_POST['room_code'] ?? ''));

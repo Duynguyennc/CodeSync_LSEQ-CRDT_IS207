@@ -83,6 +83,29 @@ class Invitation
         return $stmt->fetchAll();
     }
 
+    public function listPendingForEmail(string $email): array
+    {
+        $normalized = strtolower(trim($email));
+        if ($normalized === '') {
+            return [];
+        }
+        $stmt = $this->db->prepare(
+            'SELECT i.*, r.room_code, r.title AS room_title, r.visibility,
+                    l.name AS language_name, l.badge_color,
+                    u.full_name AS inviter_name
+             FROM invitations i
+             INNER JOIN rooms r ON r.id = i.room_id
+             INNER JOIN languages l ON l.id = r.language_id
+             INNER JOIN users u ON u.id = i.inviter_id
+             WHERE LOWER(i.invitee_email) = ?
+               AND i.status = "pending"
+               AND i.expires_at > NOW()
+             ORDER BY i.created_at DESC'
+        );
+        $stmt->execute([$normalized]);
+        return $stmt->fetchAll();
+    }
+
     public function delete(int $id): bool
     {
         $stmt = $this->db->prepare('DELETE FROM invitations WHERE id = ?');
