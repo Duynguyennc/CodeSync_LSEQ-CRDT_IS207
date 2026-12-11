@@ -65,6 +65,10 @@
       <?php endforeach; ?>
     <?php endif; ?>
   </div>
+
+  <div id="explorePagination" class="mt-4">
+    <?= renderPagination($pagination ?? ['total_pages' => 1, 'page' => 1], 'explore', ['q' => $keyword, 'language_id' => $selectedLanguageId ?? '']) ?>
+  </div>
 </div>
 
 <?php
@@ -81,18 +85,36 @@ $(function () {
     });
   }
 
-  function loadPublicRooms() {
+  function renderPagination(meta) {
+    var \$pag = $('#explorePagination');
+    if (!meta || meta.total_pages <= 1) {
+      \$pag.empty();
+      return;
+    }
+    var html = '<nav aria-label="Phân trang"><ul class="pagination pagination-sm justify-content-center mb-0">';
+    for (var p = 1; p <= meta.total_pages; p++) {
+      html += '<li class="page-item' + (p === meta.page ? ' active' : '') + '">'
+        + '<button type="button" class="page-link explore-page-btn" data-page="' + p + '">' + p + '</button></li>';
+    }
+    html += '</ul></nav>';
+    \$pag.html(html);
+  }
+
+  function loadPublicRooms(page) {
     var q = $('#exploreSearchInput').val().trim();
     var languageId = $('#exploreLangFilter').val();
     $.getJSON(baseUrl + 'api/rooms/search', {
       scope: 'public',
       q: q,
-      language_id: languageId
+      language_id: languageId,
+      page: page || 1,
+      per_page: 12
     }, function (res) {
       if (!res.ok) return;
       var \$grid = $('#exploreRoomsGrid');
       if (!res.rooms.length) {
         \$grid.html('<div class="col-12"><div class="alert alert-info">Không tìm thấy phòng công khai nào khớp từ khóa.</div></div>');
+        renderPagination(res.pagination);
         return;
       }
       var html = res.rooms.map(function (r) {
@@ -118,18 +140,22 @@ $(function () {
           + '</div>';
       }).join('');
       \$grid.html(html);
+      renderPagination(res.pagination);
     });
   }
 
   $('#exploreSearchInput').on('input', function () {
     clearTimeout(timer);
-    timer = setTimeout(loadPublicRooms, 220);
+    timer = setTimeout(function () { loadPublicRooms(1); }, 220);
   });
-  $('#exploreLangFilter').on('change', loadPublicRooms);
+  $('#exploreLangFilter').on('change', function () { loadPublicRooms(1); });
   $('#exploreResetBtn').on('click', function () {
     $('#exploreSearchInput').val('');
     $('#exploreLangFilter').val('');
-    loadPublicRooms();
+    loadPublicRooms(1);
+  });
+  $(document).on('click', '.explore-page-btn', function () {
+    loadPublicRooms($(this).data('page'));
   });
 });
 </script>

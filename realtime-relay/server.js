@@ -1,24 +1,31 @@
 /**
  * CodeSync Dumb WebSocket Relay Server (Node.js + ws)
  * - Xac thuc JWT (HS256) do PHP MVC cap phat (Stateless, khong can truy van MySQL).
- * - Trung chuyen goi tin CRDT (insert/delete) co lap theo tung room_code.
+ * - Trung chuyen goi tin CRDT (insert/delete) co lap theo tung room_code, kiem tra schema hop le.
  * - Kiem tra quyen ghi (owner/editor duoc phep sua; viewer chi duoc xem).
+ * - Ho tro con tro tu xa (cursor / cursor_leave) va mau sac cho tung thanh vien.
+ * - Luu tru tam thoi trang thai phong ra dia (storage/relay_state) & thu hoi RAM khi phong nhan roi.
  * - Cung cap GET /health de Admin Dashboard kiem tra trang thai he thong.
  */
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { URL } = require('url');
 const { WebSocketServer, WebSocket } = require('ws');
 
-const PORT = Number(process.env.RELAY_PORT || 8765);
-const HOST = process.env.RELAY_HOST || '0.0.0.0';
-const JWT_SECRET =
-  process.env.JWT_SECRET || 'codesync_is207_super_secret_key_change_in_prod_2026';
-
-const startedAt = Date.now();
-const rooms = new Map(); // roomCode -> { clients: Set<ws>, baseSnapshot: string, initialized: boolean, packetHistory: string[] }
+const CURSOR_PALETTE = [
+  '#38bdf8',
+  '#34d399',
+  '#fbbf24',
+  '#f472b6',
+  '#a78bfa',
+  '#fb7185',
+  '#2dd4bf',
+  '#fb923c',
+];
 
 function base64UrlToBuffer(str) {
   let b64 = str.replace(/-/g, '+').replace(/_/g, '/');
@@ -27,7 +34,7 @@ function base64UrlToBuffer(str) {
   return Buffer.from(b64, 'base64');
 }
 
-function verifyJwt(token) {
+function verifyJwt(token, jwtSecret) {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
@@ -45,7 +52,7 @@ function verifyJwt(token) {
   if (!header || header.alg !== 'HS256') return null;
 
   const expectedSig = crypto
-    .createHmac('sha256', JWT_SECRET)
+    .createHmac('sha256', jwtSecret)
     .update(`${headerB64}.${payloadB64}`)
     .digest();
   const actualSig = base64UrlToBuffer(sigB64);
@@ -62,235 +69,509 @@ function verifyJwt(token) {
   return payload;
 }
 
-function getOrCreateRoom(roomCode) {
-  const key = String(roomCode).toLowerCase();
-  if (!rooms.has(key)) {
-    rooms.set(key, {
-      clients: new Set(),
-      baseSnapshot: '',
-      initialized: false,
-      packetHistory: [],
+function pickMemberColor(seedStr) {
+  let hash = 0;
+  const s = String(seedStr || 'anon');
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return CURSOR_PALETTE[hash % CURSOR_PALETTE.length];
+}
+
+function isValidPosArray(pos) {
+  return (
+    Array.isArray(pos) &&
+    pos.length > 0 &&
+    pos.length <= 64 &&
+    pos.every((n) => Number.isInteger(n) && n >= 0)
+  );
+}
+
+function isValidCrdtPacket(parsed) {
+  if (!parsed || typeof parsed !== 'object') return false;
+  if (typeof parsed.client_id !== 'string' || parsed.client_id.length === 0 || parsed.client_id.length > 128) {
+    return false;
+  }
+
+  if (parsed.action === 'insert') {
+    const atom = parsed.atom;
+    if (!atom || typeof atom !== 'object') return false;
+    if (!isValidPosArray(atom.pos)) return false;
+    if (!Number.isInteger(atom.clock) || atom.clock < 0) return false;
+    if (typeof atom.value !== 'string' || atom.value.length < 1 || atom.value.length > 4) return false;
+    return true;
+  }
+
+  if (parsed.action === 'delete') {
+    const target = parsed.target;
+    if (!target || typeof target !== 'object') return false;
+    if (!isValidPosArray(target.pos)) return false;
+    if (typeof target.origin_client !== 'string' || target.origin_client.length === 0) return false;
+    if (!Number.isInteger(target.clock) || target.clock < 0) return false;
+    return true;
+  }
+
+  return false;
+}
+
+function sanitizeRoomKey(roomCode) {
+  return String(roomCode || '').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+}
+
+function createRelayServer(options = {}) {
+  const port = options.port !== undefined ? Number(options.port) : Number(process.env.RELAY_PORT || 8765);
+  const host = options.host || process.env.RELAY_HOST || '0.0.0.0';
+  const jwtSecret =
+    options.jwtSecret ||
+    process.env.JWT_SECRET ||
+    'codesync_is207_super_secret_key_change_in_prod_2026';
+  const enablePersistence = options.enablePersistence !== undefined ? Boolean(options.enablePersistence) : true;
+  const stateDir =
+    options.stateDir ||
+    process.env.RELAY_STATE_DIR ||
+    path.join(__dirname, '..', 'storage', 'relay_state');
+  const idleTtlMs =
+    options.idleTtlMs !== undefined
+      ? Number(options.idleTtlMs)
+      : Number(process.env.ROOM_IDLE_TTL_MS || 30 * 60 * 1000);
+  const persistDebounceMs =
+    options.persistDebounceMs !== undefined ? Number(options.persistDebounceMs) : 500;
+  const silent = Boolean(options.silent);
+
+  if (enablePersistence && !fs.existsSync(stateDir)) {
+    fs.mkdirSync(stateDir, { recursive: true });
+  }
+
+  const startedAt = Date.now();
+  const rooms = new Map(); // roomCode -> { clients, baseSnapshot, initialized, packetHistory, lastActivityAt, persistTimer }
+
+  function getRoomFilePath(roomCode) {
+    return path.join(stateDir, `${sanitizeRoomKey(roomCode)}.json`);
+  }
+
+  function writeRoomToDisk(roomCode, room) {
+    if (!enablePersistence || !room) return;
+    if (room.persistTimer) {
+      clearTimeout(room.persistTimer);
+      room.persistTimer = null;
+    }
+    try {
+      if (!fs.existsSync(stateDir)) {
+        fs.mkdirSync(stateDir, { recursive: true });
+      }
+      const filePath = getRoomFilePath(roomCode);
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      const payload = JSON.stringify({
+        roomCode,
+        initialized: room.initialized,
+        baseSnapshot: room.baseSnapshot,
+        packetHistory: room.packetHistory,
+        updatedAt: Date.now(),
+      });
+      fs.writeFileSync(tmpPath, payload, 'utf8');
+      fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+      if (!silent) {
+        console.error(`[RELAY:${roomCode}] Failed to persist state:`, err.message);
+      }
+    }
+  }
+
+  function schedulePersist(roomCode, room) {
+    if (!enablePersistence || !room) return;
+    if (persistDebounceMs <= 0) {
+      writeRoomToDisk(roomCode, room);
+      return;
+    }
+    if (room.persistTimer) return;
+    room.persistTimer = setTimeout(() => {
+      room.persistTimer = null;
+      writeRoomToDisk(roomCode, room);
+    }, persistDebounceMs);
+    if (typeof room.persistTimer.unref === 'function') {
+      room.persistTimer.unref();
+    }
+  }
+
+  function flushPersistence() {
+    for (const [roomCode, room] of rooms.entries()) {
+      if (room.initialized || room.packetHistory.length > 0) {
+        writeRoomToDisk(roomCode, room);
+      }
+    }
+  }
+
+  function loadRoomFromDisk(roomCode) {
+    if (!enablePersistence) return null;
+    const filePath = getRoomFilePath(roomCode);
+    if (!fs.existsSync(filePath)) return null;
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const data = JSON.parse(raw);
+      return {
+        initialized: Boolean(data.initialized),
+        baseSnapshot: String(data.baseSnapshot || ''),
+        packetHistory: Array.isArray(data.packetHistory) ? data.packetHistory : [],
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getOrCreateRoom(roomCode) {
+    const key = String(roomCode).toLowerCase();
+    if (!rooms.has(key)) {
+      const saved = loadRoomFromDisk(key);
+      rooms.set(key, {
+        clients: new Set(),
+        baseSnapshot: saved ? saved.baseSnapshot : '',
+        initialized: saved ? saved.initialized : false,
+        packetHistory: saved ? saved.packetHistory : [],
+        lastActivityAt: Date.now(),
+        persistTimer: null,
+      });
+    }
+    return rooms.get(key);
+  }
+
+  function buildMembersList(room) {
+    const seen = new Map();
+    for (const client of room.clients) {
+      if (client.readyState === WebSocket.OPEN && client.meta) {
+        seen.set(client.meta.sub + ':' + client.meta.name, {
+          client_id: client.meta.clientId,
+          name: client.meta.name,
+          permission: client.meta.permission,
+          color: client.meta.color,
+        });
+      }
+    }
+    return Array.from(seen.values());
+  }
+
+  function broadcastToRoom(room, msgObj, excludeWs = null) {
+    const raw = typeof msgObj === 'string' ? msgObj : JSON.stringify(msgObj);
+    for (const peer of room.clients) {
+      if (peer !== excludeWs && peer.readyState === WebSocket.OPEN) {
+        peer.send(raw);
+      }
+    }
+  }
+
+  function broadcastPresence(room, roomCode) {
+    broadcastToRoom(room, {
+      relay_cmd: 'presence',
+      room_code: roomCode,
+      members: buildMembersList(room),
     });
   }
-  return rooms.get(key);
-}
 
-function buildMembersList(room) {
-  const seen = new Map();
-  for (const client of room.clients) {
-    if (client.readyState === WebSocket.OPEN && client.meta) {
-      seen.set(client.meta.sub + ':' + client.meta.name, {
-        name: client.meta.name,
-        permission: client.meta.permission,
-      });
-    }
-  }
-  return Array.from(seen.values());
-}
+  const server = http.createServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
 
-function broadcastPresence(room, roomCode) {
-  const msg = JSON.stringify({
-    relay_cmd: 'presence',
-    room_code: roomCode,
-    members: buildMembersList(room),
-  });
-  for (const peer of room.clients) {
-    if (peer.readyState === WebSocket.OPEN) {
-      peer.send(msg);
-    }
-  }
-}
-
-const server = http.createServer((req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204);
-    res.end();
-    return;
-  }
-
-  const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  if (parsedUrl.pathname === '/health') {
-    let totalConnections = 0;
-    for (const r of rooms.values()) {
-      totalConnections += r.clients.size;
-    }
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(
-      JSON.stringify({
-        status: 'ok',
-        service: 'CodeSync Dumb WebSocket Relay',
-        uptime_sec: Math.floor((Date.now() - startedAt) / 1000),
-        active_rooms: rooms.size,
-        total_connections: totalConnections,
-      })
-    );
-    return;
-  }
-
-  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end('CodeSync WebSocket Relay is running. Connect via /ws?token=<JWT>\n');
-});
-
-const wss = new WebSocketServer({ noServer: true });
-
-server.on('upgrade', (request, socket, head) => {
-  const parsedUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-  if (parsedUrl.pathname !== '/ws') {
-    socket.destroy();
-    return;
-  }
-
-  wss.handleUpgrade(request, socket, head, (ws) => {
-    const token = parsedUrl.searchParams.get('token') || '';
-    const claims = verifyJwt(token);
-    if (!claims) {
-      ws.close(4001, 'Invalid or expired JWT token');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
       return;
     }
 
-    const roomCode = String(claims.room_code).toLowerCase();
-    ws.meta = {
-      sub: String(claims.sub || claims.name || 'anon'),
-      name: String(claims.name || 'Anonymous'),
-      permission: String(claims.permission || 'viewer'),
-      roomCode,
-    };
-
-    wss.emit('connection', ws, request);
-  });
-});
-
-wss.on('connection', (ws) => {
-  const { roomCode, name, permission } = ws.meta;
-  const room = getOrCreateRoom(roomCode);
-  room.clients.add(ws);
-
-  console.log(`[RELAY:${roomCode}] + '${name}' (${permission}) joined. Peers=${room.clients.size}`);
-  broadcastPresence(room, roomCode);
-
-  ws.on('message', (data) => {
-    const rawText = data.toString('utf8');
-    let parsed;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch (_) {
-      return;
-    }
-
-    // 1. Sync request from client (new joiner or reconnect after offline)
-    if (parsed.relay_cmd === 'sync') {
-      const fromOffset = Math.max(0, Number(parsed.from_offset || 0));
-      const missed = room.packetHistory.slice(fromOffset);
-      ws.send(
+    const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    if (parsedUrl.pathname === '/health') {
+      let totalConnections = 0;
+      for (const r of rooms.values()) {
+        totalConnections += r.clients.size;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
         JSON.stringify({
-          relay_cmd: 'sync_batch',
-          room_code: roomCode,
-          initialized: room.initialized,
-          base_snapshot: room.baseSnapshot,
-          current_offset: room.packetHistory.length,
-          packets: missed,
+          status: 'ok',
+          service: 'CodeSync Dumb WebSocket Relay',
+          uptime_sec: Math.floor((Date.now() - startedAt) / 1000),
+          active_rooms: rooms.size,
+          total_connections: totalConnections,
         })
       );
       return;
     }
 
-    // 2. Initialize base snapshot if room is brand new in relay RAM
-    if (parsed.relay_cmd === 'init_snapshot') {
-      if (permission === 'viewer') return;
-      if (!room.initialized && room.packetHistory.length === 0) {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('CodeSync WebSocket Relay is running. Connect via /ws?token=<JWT>\n');
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (request, socket, head) => {
+    const parsedUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+    if (parsedUrl.pathname !== '/ws') {
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      const token = parsedUrl.searchParams.get('token') || '';
+      const claims = verifyJwt(token, jwtSecret);
+      if (!claims) {
+        ws.close(4001, 'Invalid or expired JWT token');
+        return;
+      }
+
+      const roomCode = String(claims.room_code).toLowerCase();
+      const sub = String(claims.sub || claims.name || 'anon');
+      const name = String(claims.name || 'Anonymous');
+      const clientId = `${sub}:${crypto.randomBytes(3).toString('hex')}`;
+      ws.meta = {
+        clientId,
+        sub,
+        name,
+        permission: String(claims.permission || 'viewer'),
+        color: pickMemberColor(sub + ':' + name),
+        roomCode,
+      };
+
+      wss.emit('connection', ws, request);
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    const { roomCode, name, permission, clientId, color, sub } = ws.meta;
+    const room = getOrCreateRoom(roomCode);
+    room.clients.add(ws);
+    room.lastActivityAt = Date.now();
+
+    if (!silent) {
+      console.log(`[RELAY:${roomCode}] + '${name}' (${permission}) joined. Peers=${room.clients.size}`);
+    }
+    broadcastPresence(room, roomCode);
+
+    ws.on('message', (data) => {
+      const rawText = data.toString('utf8');
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch (_) {
+        return;
+      }
+
+      room.lastActivityAt = Date.now();
+
+      // 1. Sync request from client (new joiner or reconnect after offline)
+      if (parsed.relay_cmd === 'sync') {
+        const fromOffset = Math.max(0, Number(parsed.from_offset || 0));
+        const missed = room.packetHistory.slice(fromOffset);
+        ws.send(
+          JSON.stringify({
+            relay_cmd: 'sync_batch',
+            room_code: roomCode,
+            initialized: room.initialized,
+            base_snapshot: room.baseSnapshot,
+            current_offset: room.packetHistory.length,
+            packets: missed,
+          })
+        );
+        return;
+      }
+
+      // 2. Initialize base snapshot if room is brand new in relay RAM
+      if (parsed.relay_cmd === 'init_snapshot') {
+        if (permission === 'viewer') return;
+        if (!room.initialized && room.packetHistory.length === 0) {
+          room.baseSnapshot = String(parsed.text || '');
+          room.initialized = true;
+          schedulePersist(roomCode, room);
+        }
+        return;
+      }
+
+      // 3. Reset room snapshot (when owner/editor restores a previous Snapshot from MySQL)
+      if (parsed.relay_cmd === 'reset_snapshot') {
+        if (permission === 'viewer') {
+          ws.send(
+            JSON.stringify({
+              relay_cmd: 'error',
+              message: 'Bạn chỉ có quyền Xem, không thể khôi phục Snapshot.',
+            })
+          );
+          return;
+        }
         room.baseSnapshot = String(parsed.text || '');
+        room.packetHistory = [];
         room.initialized = true;
-      }
-      return;
-    }
+        schedulePersist(roomCode, room);
 
-    // 3. Reset room snapshot (when owner/editor restores a previous Snapshot from MySQL)
-    if (parsed.relay_cmd === 'reset_snapshot') {
-      if (permission === 'viewer') {
-        ws.send(
-          JSON.stringify({
-            relay_cmd: 'error',
-            message: 'Bạn chỉ có quyền Xem, không thể khôi phục Snapshot.',
-          })
-        );
+        broadcastToRoom(room, {
+          relay_cmd: 'base_reset',
+          room_code: roomCode,
+          base_snapshot: room.baseSnapshot,
+          current_offset: 0,
+          actor: name,
+        });
         return;
       }
-      room.baseSnapshot = String(parsed.text || '');
-      room.packetHistory = [];
-      room.initialized = true;
 
-      const resetMsg = JSON.stringify({
-        relay_cmd: 'base_reset',
-        room_code: roomCode,
-        base_snapshot: room.baseSnapshot,
-        current_offset: 0,
-        actor: name,
-      });
-      for (const peer of room.clients) {
-        if (peer.readyState === WebSocket.OPEN) {
-          peer.send(resetMsg);
-        }
-      }
-      return;
-    }
-
-    // 4. CRDT operation (insert / delete)
-    if (parsed.action === 'insert' || parsed.action === 'delete') {
-      if (permission === 'viewer') {
-        ws.send(
-          JSON.stringify({
-            relay_cmd: 'error',
-            message: 'Quyền Viewer không được phép chỉnh sửa nội dung.',
-          })
+      // 4. Remote cursor broadcast (ephemeral, not persisted)
+      if (parsed.relay_cmd === 'cursor') {
+        if (!Number.isInteger(parsed.index) || parsed.index < 0) return;
+        const anchor = Number.isInteger(parsed.anchor) && parsed.anchor >= 0 ? parsed.anchor : parsed.index;
+        broadcastToRoom(
+          room,
+          {
+            relay_cmd: 'cursor',
+            room_code: roomCode,
+            client_id: clientId,
+            sub,
+            name,
+            permission,
+            color,
+            index: parsed.index,
+            anchor,
+          },
+          ws
         );
         return;
       }
 
-      if (!room.initialized) {
-        room.initialized = true;
+      // 5. CRDT operation (insert / delete)
+      if (parsed.action === 'insert' || parsed.action === 'delete') {
+        if (permission === 'viewer') {
+          ws.send(
+            JSON.stringify({
+              relay_cmd: 'error',
+              message: 'Quyền Viewer không được phép chỉnh sửa nội dung.',
+            })
+          );
+          return;
+        }
+
+        if (!isValidCrdtPacket(parsed)) {
+          ws.send(
+            JSON.stringify({
+              relay_cmd: 'error',
+              message: 'Gói tin CRDT không hợp lệ.',
+            })
+          );
+          return;
+        }
+
+        if (!room.initialized) {
+          room.initialized = true;
+        }
+
+        const seqId = room.packetHistory.length + 1;
+        room.packetHistory.push(rawText);
+        schedulePersist(roomCode, room);
+
+        broadcastToRoom(
+          room,
+          {
+            relay_seq: seqId,
+            room_code: roomCode,
+            payload: parsed,
+          },
+          ws
+        );
+
+        ws.send(
+          JSON.stringify({
+            relay_cmd: 'ack',
+            relay_seq: seqId,
+          })
+        );
       }
+    });
 
-      const seqId = room.packetHistory.length + 1;
-      room.packetHistory.push(rawText);
-
-      const envelope = JSON.stringify({
-        relay_seq: seqId,
+    ws.on('close', () => {
+      room.clients.delete(ws);
+      room.lastActivityAt = Date.now();
+      if (!silent) {
+        console.log(`[RELAY:${roomCode}] - '${name}' left. Peers=${room.clients.size}`);
+      }
+      broadcastToRoom(room, {
+        relay_cmd: 'cursor_leave',
         room_code: roomCode,
-        payload: parsed,
+        client_id: clientId,
       });
 
-      for (const peer of room.clients) {
-        if (peer !== ws && peer.readyState === WebSocket.OPEN) {
-          peer.send(envelope);
+      if (room.clients.size === 0 && room.packetHistory.length === 0) {
+        if (room.persistTimer) {
+          clearTimeout(room.persistTimer);
+          room.persistTimer = null;
         }
+        rooms.delete(roomCode);
+      } else {
+        broadcastPresence(room, roomCode);
       }
-
-      ws.send(
-        JSON.stringify({
-          relay_cmd: 'ack',
-          relay_seq: seqId,
-        })
-      );
-    }
+    });
   });
 
-  ws.on('close', () => {
-    room.clients.delete(ws);
-    console.log(`[RELAY:${roomCode}] - '${name}' left. Peers=${room.clients.size}`);
-    if (room.clients.size === 0 && room.packetHistory.length === 0) {
-      rooms.delete(roomCode);
-    } else {
-      broadcastPresence(room, roomCode);
+  const sweepIntervalMs = Math.max(1000, Math.min(idleTtlMs, 60 * 1000));
+  const sweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [roomCode, room] of rooms.entries()) {
+      if (room.clients.size === 0 && now - room.lastActivityAt > idleTtlMs) {
+        if (room.initialized || room.packetHistory.length > 0) {
+          writeRoomToDisk(roomCode, room);
+        }
+        if (room.persistTimer) {
+          clearTimeout(room.persistTimer);
+          room.persistTimer = null;
+        }
+        rooms.delete(roomCode);
+      }
     }
-  });
-});
+  }, sweepIntervalMs);
+  if (typeof sweepTimer.unref === 'function') {
+    sweepTimer.unref();
+  }
 
-server.listen(PORT, HOST, () => {
-  console.log('==============================================================');
-  console.log(`  CODESYNC DUMB WEBSOCKET RELAY LISTENING ON ws://${HOST}:${PORT}/ws`);
-  console.log(`  Health check endpoint: http://${HOST}:${PORT}/health`);
-  console.log('==============================================================');
-});
+  function start() {
+    return new Promise((resolve) => {
+      server.listen(port, host, () => {
+        if (!silent) {
+          const addr = server.address();
+          const activePort = addr && typeof addr === 'object' ? addr.port : port;
+          console.log('==============================================================');
+          console.log(`  CODESYNC DUMB WEBSOCKET RELAY LISTENING ON ws://${host}:${activePort}/ws`);
+          console.log(`  Health check endpoint: http://${host}:${activePort}/health`);
+          console.log('==============================================================');
+        }
+        resolve(server);
+      });
+    });
+  }
+
+  function stop() {
+    clearInterval(sweepTimer);
+    flushPersistence();
+    return new Promise((resolve) => {
+      for (const client of wss.clients) {
+        try {
+          client.terminate();
+        } catch (_) {}
+      }
+      wss.close(() => {
+        server.close(() => resolve());
+      });
+    });
+  }
+
+  return { server, wss, rooms, start, stop, flushPersistence };
+}
+
+if (require.main === module) {
+  const relay = createRelayServer();
+  relay.start();
+
+  const shutdown = async () => {
+    await relay.stop();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+module.exports = {
+  createRelayServer,
+  verifyJwt,
+  isValidCrdtPacket,
+};

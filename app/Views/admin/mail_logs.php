@@ -45,3 +45,7 @@
     </table>
   </div>
 </div>
+
+<div class="mt-3">
+  <?= renderPagination($pagination ?? ['total_pages' => 1, 'page' => 1], 'admin/mail-logs') ?>
+</div>

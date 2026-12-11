@@ -44,9 +44,29 @@ class Invitation
         return $row ?: null;
     }
 
+    public function findById(int $id): ?array
+    {
+        $stmt = $this->db->prepare(
+            'SELECT i.*, r.room_code, r.title AS room_title
+             FROM invitations i
+             INNER JOIN rooms r ON r.id = i.room_id
+             WHERE i.id = ?
+             LIMIT 1'
+        );
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
     public function markAccepted(int $id): bool
     {
         $stmt = $this->db->prepare('UPDATE invitations SET status = "accepted" WHERE id = ?');
+        return $stmt->execute([$id]);
+    }
+
+    public function markExpired(int $id): bool
+    {
+        $stmt = $this->db->prepare('UPDATE invitations SET status = "expired" WHERE id = ? AND status = "pending"');
         return $stmt->execute([$id]);
     }
 

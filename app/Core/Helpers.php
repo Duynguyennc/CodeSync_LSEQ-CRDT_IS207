@@ -83,3 +83,78 @@ function currentPath(): string
     }
     return '/' . trim($path, '/');
 }
+
+function isSafeRelativeRedirect(string $path): bool
+{
+    if ($path === '' || !str_starts_with($path, '/') || str_starts_with($path, '//')) {
+        return false;
+    }
+    return !preg_match('/[\r\n\\\\]/', $path);
+}
+
+function paginate(int $total, int $page, int $perPage = 12): array
+{
+    $perPage = max(1, $perPage);
+    $total = max(0, $total);
+    $totalPages = max(1, (int)ceil($total / $perPage));
+    $page = max(1, min($page, $totalPages));
+    $offset = ($page - 1) * $perPage;
+
+    return [
+        'total' => $total,
+        'per_page' => $perPage,
+        'page' => $page,
+        'total_pages' => $totalPages,
+        'offset' => $offset,
+    ];
+}
+
+function renderPagination(array $meta, string $path, array $queryParams = []): string
+{
+    $totalPages = (int)($meta['total_pages'] ?? 1);
+    $currentPage = (int)($meta['page'] ?? 1);
+    if ($totalPages <= 1) {
+        return '';
+    }
+
+    $filteredParams = [];
+    foreach ($queryParams as $k => $v) {
+        if ($v !== null && $v !== '') {
+            $filteredParams[$k] = $v;
+        }
+    }
+
+    $buildHref = static function (int $targetPage) use ($path, $filteredParams): string {
+        $params = array_merge($filteredParams, ['page' => $targetPage]);
+        return url($path) . '?' . http_build_query($params);
+    };
+
+    $html = '<nav aria-label="Phân trang"><ul class="pagination pagination-sm justify-content-center mb-0">';
+    $prevDisabled = $currentPage <= 1 ? ' disabled' : '';
+    $html .= '<li class="page-item' . $prevDisabled . '"><a class="page-link" href="' . e($buildHref(max(1, $currentPage - 1))) . '">&laquo;</a></li>';
+
+    $start = max(1, $currentPage - 2);
+    $end = min($totalPages, $currentPage + 2);
+    if ($start > 1) {
+        $html .= '<li class="page-item"><a class="page-link" href="' . e($buildHref(1)) . '">1</a></li>';
+        if ($start > 2) {
+            $html .= '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
+        }
+    }
+    for ($p = $start; $p <= $end; $p++) {
+        $active = $p === $currentPage ? ' active' : '';
+        $html .= '<li class="page-item' . $active . '"><a class="page-link" href="' . e($buildHref($p)) . '">' . $p . '</a></li>';
+    }
+    if ($end < $totalPages) {
+        if ($end < $totalPages - 1) {
+            $html .= '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
+        }
+        $html .= '<li class="page-item"><a class="page-link" href="' . e($buildHref($totalPages)) . '">' . $totalPages . '</a></li>';
+    }
+
+    $nextDisabled = $currentPage >= $totalPages ? ' disabled' : '';
+    $html .= '<li class="page-item' . $nextDisabled . '"><a class="page-link" href="' . e($buildHref(min($totalPages, $currentPage + 1))) . '">&raquo;</a></li>';
+    $html .= '</ul></nav>';
+
+    return $html;
+}

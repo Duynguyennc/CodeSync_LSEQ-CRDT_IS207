@@ -40,8 +40,11 @@ $router->post('/forgot-password', [AuthController::class, 'sendReset']);
 $router->get('/reset-password', [AuthController::class, 'showReset']);
 $router->post('/reset-password', [AuthController::class, 'doReset']);
 
-// Dashboard
+// Dashboard & Profile
 $router->get('/dashboard', [DashboardController::class, 'index']);
+$router->get('/profile', [ProfileController::class, 'index']);
+$router->post('/profile/update', [ProfileController::class, 'updateInfo']);
+$router->post('/profile/password', [ProfileController::class, 'updatePassword']);
 
 // Rooms & Collaboration
 $router->post('/rooms/create', [RoomController::class, 'create']);
@@ -52,11 +55,13 @@ $router->get('/rooms/{code}/settings', [RoomController::class, 'settings']);
 $router->post('/rooms/{code}/update', [RoomController::class, 'update']);
 $router->post('/rooms/{code}/delete', [RoomController::class, 'delete']);
 $router->post('/rooms/{code}/invite', [RoomController::class, 'invite']);
+$router->post('/rooms/{code}/invitations/{id}/delete', [RoomController::class, 'deleteInvitation']);
 $router->get('/invitations/accept', [RoomController::class, 'acceptInvitation']);
 
 // AJAX / JSON API
 $router->get('/api/rooms/search', [ApiController::class, 'searchRooms']);
 $router->get('/api/users/search', [ApiController::class, 'searchUsers']);
+$router->get('/api/rooms/{code}/ws-token', [ApiController::class, 'issueWsToken']);
 $router->get('/api/rooms/{code}/snapshots', [ApiController::class, 'listSnapshots']);
 $router->post('/api/rooms/{code}/snapshots', [ApiController::class, 'saveSnapshot']);
 $router->get('/api/snapshots/{id}', [ApiController::class, 'getSnapshot']);

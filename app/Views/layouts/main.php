@@ -59,6 +59,7 @@
                 <li><span class="dropdown-item-text small text-muted"><?= e($u['email']) ?></span></li>
                 <li><hr class="dropdown-divider" /></li>
                 <li><a class="dropdown-item" href="<?= e(url('dashboard')) ?>"><i class="bi bi-folder2-open me-2"></i>Phòng của tôi</a></li>
+                <li><a class="dropdown-item" href="<?= e(url('profile')) ?>"><i class="bi bi-person-gear me-2"></i>Hồ sơ &amp; Đổi mật khẩu</a></li>
                 <?php if (Auth::isAdmin()): ?>
                   <li><a class="dropdown-item" href="<?= e(url('admin')) ?>"><i class="bi bi-speedometer2 me-2"></i>Trang Quản trị</a></li>
                 <?php endif; ?>

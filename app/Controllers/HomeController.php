@@ -29,8 +29,11 @@ class HomeController extends Controller
 
         $keyword = trim($_GET['q'] ?? '');
         $langId = isset($_GET['language_id']) ? (int)$_GET['language_id'] : null;
+        $page = max(1, (int)($_GET['page'] ?? 1));
 
-        $rooms = $roomModel->listPublic($keyword, $langId ?: null, 50);
+        $total = $roomModel->countPublic($keyword, $langId ?: null);
+        $pagination = paginate($total, $page, 12);
+        $rooms = $roomModel->listPublic($keyword, $langId ?: null, $pagination['per_page'], $pagination['offset']);
         $languages = $langModel->all();
 
         $this->view('home/explore', [
@@ -39,6 +42,7 @@ class HomeController extends Controller
             'languages' => $languages,
             'keyword' => $keyword,
             'selectedLanguageId' => $langId,
+            'pagination' => $pagination,
         ]);
     }
 }

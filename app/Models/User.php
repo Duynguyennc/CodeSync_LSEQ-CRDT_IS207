@@ -105,8 +105,38 @@ class User
         return $stmt->execute([$hash, $id]);
     }
 
-    public function search(string $keyword = '', ?int $roleId = null, string $status = ''): array
+    public function countSearch(string $keyword = '', ?int $roleId = null, string $status = ''): int
     {
+        $sql = 'SELECT COUNT(*) FROM users u WHERE 1=1';
+        $params = [];
+
+        if ($keyword !== '') {
+            $sql .= ' AND (u.full_name LIKE ? OR u.email LIKE ?)';
+            $like = '%' . $keyword . '%';
+            $params[] = $like;
+            $params[] = $like;
+        }
+        if ($roleId !== null && $roleId > 0) {
+            $sql .= ' AND u.role_id = ?';
+            $params[] = $roleId;
+        }
+        if ($status !== '' && in_array($status, ['active', 'locked'], true)) {
+            $sql .= ' AND u.status = ?';
+            $params[] = $status;
+        }
+
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute($params);
+        return (int)$stmt->fetchColumn();
+    }
+
+    public function search(
+        string $keyword = '',
+        ?int $roleId = null,
+        string $status = '',
+        ?int $limit = null,
+        int $offset = 0
+    ): array {
         $sql = 'SELECT u.id, u.role_id, r.name AS role_name, u.full_name, u.email, u.status, u.created_at,
                        (SELECT COUNT(*) FROM rooms rm WHERE rm.owner_id = u.id) AS owned_rooms_count
                 FROM users u
@@ -130,6 +160,9 @@ class User
         }
 
         $sql .= ' ORDER BY u.created_at DESC';
+        if ($limit !== null) {
+            $sql .= ' LIMIT ' . max(1, $limit) . ' OFFSET ' . max(0, $offset);
+        }
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         return $stmt->fetchAll();

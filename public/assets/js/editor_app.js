@@ -1,6 +1,6 @@
 /**
  * CodeSync Collaborative Editor Client
- * Ket hop CodeMirror 5 + Browser LSEQ CRDT Engine + WebSocket Relay + Snapshot AJAX
+ * Ket hop CodeMirror 5 + Browser LSEQ CRDT Engine + WebSocket Relay + Remote Cursors + Snapshot Diff/AJAX
  */
 (function () {
   'use strict';
@@ -22,7 +22,11 @@
   let pendingOutgoing = [];
   let isApplyingProgrammatic = false;
   let lastSyncedText = engine.getText();
+  let reconnectDelayMs = 2500;
+  let reconnectTimer = null;
+  let isRefreshingToken = false;
   const packetLogs = [];
+  const remoteCursors = new Map(); // clientId -> { bookmark, mark, color, name }
 
   // UI elements
   const textareaEl = document.getElementById('codeEditorArea');
@@ -31,6 +35,7 @@
   const presenceListEl = document.getElementById('onlineMembersList');
   const offlineToggleEl = document.getElementById('toggleOfflineBtn');
   const delaySelectEl = document.getElementById('networkDelaySelect');
+  const downloadCodeBtn = document.getElementById('downloadCodeBtn');
   const saveSnapshotBtn = document.getElementById('saveSnapshotBtn');
   const snapshotLabelInput = document.getElementById('snapshotLabelInput');
   const snapshotListEl = document.getElementById('snapshotListContainer');
@@ -39,6 +44,11 @@
   const atomTableBodyEl = document.getElementById('crdtAtomTableBody');
   const packetLogEl = document.getElementById('crdtPacketLog');
   const toastContainerEl = document.getElementById('editorToastArea');
+  const diffModalEl = document.getElementById('snapshotDiffModal');
+  const diffBaseLabelEl = document.getElementById('diffBaseLabel');
+  const diffCompareTargetEl = document.getElementById('diffCompareTarget');
+  const diffSummaryBarEl = document.getElementById('diffSummaryBar');
+  const diffTableBodyEl = document.getElementById('diffTableBody');
 
   // Initialize CodeMirror 5 (with graceful fallback to plain textarea)
   let cm = null;
@@ -97,6 +107,99 @@
     isApplyingProgrammatic = false;
   }
 
+  function applyRemoteOpToEditor(op, opInfo) {
+    const expectedText = engine.getText();
+    if (!cm) {
+      setEditorTextPreservingCursor(expectedText, opInfo);
+      return;
+    }
+
+    isApplyingProgrammatic = true;
+    try {
+      if (opInfo.action === 'insert' && op && op.atom) {
+        const pos = cm.posFromIndex(opInfo.visible_index);
+        cm.replaceRange(String(op.atom.value), pos, pos, '+remote');
+      } else if (opInfo.action === 'delete') {
+        const from = cm.posFromIndex(opInfo.visible_index);
+        const to = cm.posFromIndex(opInfo.visible_index + 1);
+        cm.replaceRange('', from, to, '+remote');
+      }
+
+      if (cm.getValue() !== expectedText) {
+        isApplyingProgrammatic = false;
+        setEditorTextPreservingCursor(expectedText, opInfo);
+        return;
+      }
+      lastSyncedText = expectedText;
+    } catch (_) {
+      isApplyingProgrammatic = false;
+      setEditorTextPreservingCursor(expectedText, opInfo);
+      return;
+    }
+    isApplyingProgrammatic = false;
+  }
+
+  function clearRemoteCursor(clientId) {
+    const entry = remoteCursors.get(clientId);
+    if (!entry) return;
+    if (entry.bookmark && typeof entry.bookmark.clear === 'function') {
+      try {
+        entry.bookmark.clear();
+      } catch (_) {}
+    }
+    if (entry.mark && typeof entry.mark.clear === 'function') {
+      try {
+        entry.mark.clear();
+      } catch (_) {}
+    }
+    remoteCursors.delete(clientId);
+  }
+
+  function clearAllRemoteCursors() {
+    for (const cid of Array.from(remoteCursors.keys())) {
+      clearRemoteCursor(cid);
+    }
+  }
+
+  function renderRemoteCursor(data) {
+    if (!cm || !data || !data.client_id) return;
+    clearRemoteCursor(data.client_id);
+
+    const docLen = cm.getValue().length;
+    const headIdx = Math.max(0, Math.min(Number(data.index || 0), docLen));
+    const anchorIdx = Math.max(0, Math.min(Number(data.anchor ?? headIdx), docLen));
+    const color = data.color || '#38bdf8';
+    const name = data.name || 'Peer';
+
+    const cursorEl = document.createElement('span');
+    cursorEl.className = 'cs-remote-cursor';
+    cursorEl.style.borderLeftColor = color;
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'cs-remote-cursor-label';
+    labelEl.style.backgroundColor = color;
+    labelEl.textContent = name;
+    cursorEl.appendChild(labelEl);
+
+    const headPos = cm.posFromIndex(headIdx);
+    const bookmark = cm.setBookmark(headPos, {
+      widget: cursorEl,
+      insertLeft: true,
+    });
+
+    let mark = null;
+    if (anchorIdx !== headIdx) {
+      const fromIdx = Math.min(anchorIdx, headIdx);
+      const toIdx = Math.max(anchorIdx, headIdx);
+      mark = cm.markText(cm.posFromIndex(fromIdx), cm.posFromIndex(toIdx), {
+        className: 'cs-remote-selection',
+        css: `background-color: ${color}33;`,
+      });
+    }
+
+    remoteCursors.set(data.client_id, { bookmark, mark, color, name });
+  }
+
   function showToast(msg, type = 'info') {
     if (!toastContainerEl) return;
     const div = document.createElement('div');
@@ -146,6 +249,13 @@
 
   function renderPresence(members) {
     if (!presenceListEl) return;
+    const activeIds = new Set((members || []).map((m) => m.client_id).filter(Boolean));
+    for (const cid of Array.from(remoteCursors.keys())) {
+      if (!activeIds.has(cid)) {
+        clearRemoteCursor(cid);
+      }
+    }
+
     if (!members || !members.length) {
       presenceListEl.innerHTML = '<span class="text-muted small">Chưa có ai trực tuyến</span>';
       return;
@@ -158,8 +268,9 @@
             : m.permission === 'editor'
             ? 'success'
             : 'secondary';
+        const dotStyle = m.color ? `style="color:${escapeHtml(m.color)};"` : '';
         return `<span class="badge rounded-pill text-bg-${badgeColor} me-1 mb-1">
-          <i class="bi bi-person-fill me-1"></i>${escapeHtml(m.name)} (${escapeHtml(m.permission)})
+          <i class="bi bi-circle-fill me-1" ${dotStyle}></i>${escapeHtml(m.name)} (${escapeHtml(m.permission)})
         </span>`;
       })
       .join('');
@@ -238,6 +349,21 @@
     updateConnectionUI();
   }
 
+  let cursorSendTimer = null;
+  function sendLocalCursor() {
+    if (!cm || isApplyingProgrammatic || isOfflineMode || !ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    if (cursorSendTimer) return;
+    cursorSendTimer = setTimeout(() => {
+      cursorSendTimer = null;
+      if (!ws || ws.readyState !== WebSocket.OPEN || isOfflineMode) return;
+      const head = cm.indexFromPos(cm.getCursor('head'));
+      const anchor = cm.indexFromPos(cm.getCursor('anchor'));
+      ws.send(JSON.stringify({ relay_cmd: 'cursor', index: head, anchor }));
+    }, 80);
+  }
+
   function handleLocalChange() {
     if (isApplyingProgrammatic || !cfg.canEdit) return;
     const currentText = getEditorText();
@@ -262,23 +388,59 @@
 
   if (cm) {
     cm.on('change', handleLocalChange);
+    cm.on('cursorActivity', sendLocalCursor);
   } else if (textareaEl) {
     textareaEl.addEventListener('input', handleLocalChange);
   }
 
+  async function refreshWsToken() {
+    if (isRefreshingToken) return false;
+    isRefreshingToken = true;
+    try {
+      const resp = await fetch(`${cfg.apiBase}/rooms/${encodeURIComponent(cfg.roomCode)}/ws-token`);
+      const data = await resp.json();
+      if (data.ok && data.wsToken) {
+        cfg.wsToken = data.wsToken;
+        addLog('SYS', 'Đã làm mới JWT xác thực WebSocket thành công.', null);
+        return true;
+      }
+      showToast(data.message || 'Phiên làm việc đã hết hạn, vui lòng tải lại trang.', 'warning');
+      return false;
+    } catch (_) {
+      return false;
+    } finally {
+      isRefreshingToken = false;
+    }
+  }
+
+  function scheduleReconnect() {
+    if (isOfflineMode || reconnectTimer) return;
+    const delay = reconnectDelayMs;
+    reconnectDelayMs = Math.min(reconnectDelayMs * 2, 10000);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectWebSocket();
+    }, delay);
+  }
+
   function connectWebSocket() {
     if (isOfflineMode) return;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     try {
       ws = new WebSocket(`${cfg.relayWsUrl}?token=${encodeURIComponent(cfg.wsToken)}`);
     } catch (err) {
       relayConnected = false;
       updateConnectionUI();
-      setTimeout(connectWebSocket, 2500);
+      scheduleReconnect();
       return;
     }
 
     ws.onopen = () => {
       relayConnected = true;
+      reconnectDelayMs = 2500;
       updateConnectionUI();
       addLog('SYS', `Đã kết nối Relay phòng ${cfg.roomCode}`, null);
       ws.send(JSON.stringify({ relay_cmd: 'sync', from_offset: lastRelaySeq }));
@@ -294,6 +456,16 @@
 
       if (data.relay_cmd === 'presence') {
         renderPresence(data.members || []);
+        return;
+      }
+
+      if (data.relay_cmd === 'cursor') {
+        renderRemoteCursor(data);
+        return;
+      }
+
+      if (data.relay_cmd === 'cursor_leave') {
+        clearRemoteCursor(data.client_id);
         return;
       }
 
@@ -332,6 +504,7 @@
       }
 
       if (data.relay_cmd === 'base_reset') {
+        clearAllRemoteCursors();
         engine.loadBaseSnapshot(data.base_snapshot || '');
         lastRelaySeq = 0;
         setEditorTextPreservingCursor(engine.getText(), null);
@@ -347,19 +520,29 @@
         const op = data.payload;
         const res = engine.applyRemoteOpWithInfo(op);
         if (res.applied) {
-          setEditorTextPreservingCursor(engine.getText(), res);
+          applyRemoteOpToEditor(op, res);
           addLog('IN', `Nhận ${op.action.toUpperCase()} từ ${op.client_id}`, op);
         }
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = async (ev) => {
       relayConnected = false;
+      clearAllRemoteCursors();
       updateConnectionUI();
-      if (!isOfflineMode) {
-        addLog('SYS', 'Mất kết nối Relay, thử kết nối lại sau 2.5s...', null);
-        setTimeout(connectWebSocket, 2500);
+      if (isOfflineMode) return;
+
+      if (ev && ev.code === 4001) {
+        addLog('SYS', 'JWT hết hạn (4001), đang xin cấp lại token...', null);
+        const refreshed = await refreshWsToken();
+        if (refreshed) {
+          connectWebSocket();
+          return;
+        }
       }
+
+      addLog('SYS', `Mất kết nối Relay, thử kết nối lại sau ${Math.round(reconnectDelayMs / 1000)}s...`, null);
+      scheduleReconnect();
     };
   }
 
@@ -374,11 +557,16 @@
         : '<i class="bi bi-wifi-off me-1"></i>Giả lập Ngắt mạng';
 
       if (isOfflineMode) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
         if (ws) ws.close();
         relayConnected = false;
         addLog('SYS', 'Đã bật chế độ Offline cục bộ (gói tin được xếp hàng chờ)', null);
       } else {
         addLog('SYS', 'Đang kết nối lại Relay và đồng bộ...', null);
+        reconnectDelayMs = 2500;
         connectWebSocket();
       }
       updateConnectionUI();
@@ -389,6 +577,23 @@
     delaySelectEl.addEventListener('change', () => {
       networkDelayMs = Number(delaySelectEl.value || 0);
       addLog('SYS', `Độ trễ mạng giả lập: ${networkDelayMs} ms`, null);
+    });
+  }
+
+  // Download code file
+  if (downloadCodeBtn) {
+    downloadCodeBtn.addEventListener('click', () => {
+      const text = getEditorText();
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `${cfg.roomCode || 'codesync'}${cfg.fileExt || '.txt'}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+      showToast(`Đã tải xuống tệp ${a.download}`, 'success');
     });
   }
 
@@ -436,8 +641,11 @@
         return;
       }
       snapshotListEl.innerHTML = data.snapshots
-        .map(
-          (s) => `<div class="border rounded p-2 mb-2 bg-body-tertiary">
+        .map((s) => {
+          const canDelete =
+            !cfg.isArchived &&
+            (cfg.isOwner || (Number(cfg.currentUserId) > 0 && Number(s.created_by) === Number(cfg.currentUserId)));
+          return `<div class="border rounded p-2 mb-2 bg-body-tertiary">
             <div class="d-flex justify-content-between align-items-start gap-2">
               <div>
                 <div class="fw-semibold small">${escapeHtml(s.version_label)}</div>
@@ -445,41 +653,212 @@
               </div>
               <div class="btn-group btn-group-sm">
                 <a class="btn btn-outline-secondary" target="_blank" href="${cfg.baseUrl}rooms/${encodeURIComponent(cfg.roomCode)}/print?snapshot_id=${s.id}" title="In phiên bản này"><i class="bi bi-printer"></i></a>
+                <button type="button" class="btn btn-outline-info btn-diff-snap" data-id="${s.id}" data-label="${escapeHtml(s.version_label)}" title="So sánh với Editor"><i class="bi bi-file-diff"></i></button>
                 ${
                   cfg.canEdit
-                    ? `<button class="btn btn-outline-primary btn-restore-snap" data-id="${s.id}" title="Khôi phục"><i class="bi bi-arrow-counterclockwise"></i></button>`
+                    ? `<button type="button" class="btn btn-outline-primary btn-restore-snap" data-id="${s.id}" title="Khôi phục"><i class="bi bi-arrow-counterclockwise"></i></button>`
+                    : ''
+                }
+                ${
+                  canDelete
+                    ? `<button type="button" class="btn btn-outline-danger btn-delete-snap" data-id="${s.id}" title="Xóa Snapshot"><i class="bi bi-trash"></i></button>`
                     : ''
                 }
               </div>
             </div>
-          </div>`
-        )
+          </div>`;
+        })
         .join('');
     } catch (_) {}
   }
 
+  // Line-by-line LCS Diff helper for Snapshot comparison
+  function computeLineDiff(oldText, newText) {
+    const a = String(oldText || '').replace(/\r\n/g, '\n').split('\n');
+    const b = String(newText || '').replace(/\r\n/g, '\n').split('\n');
+    const m = a.length;
+    const n = b.length;
+
+    // Fallback for huge files to keep browser responsive
+    if (m * n > 250000) {
+      const rows = [];
+      a.forEach((line, i) => rows.push({ type: 'del', oldLn: i + 1, newLn: '', text: line }));
+      b.forEach((line, j) => rows.push({ type: 'add', oldLn: '', newLn: j + 1, text: line }));
+      return rows;
+    }
+
+    const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (a[i] === b[j]) {
+          dp[i][j] = 1 + dp[i + 1][j + 1];
+        } else {
+          dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        }
+      }
+    }
+
+    const rows = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (a[i] === b[j]) {
+        rows.push({ type: 'ctx', oldLn: i + 1, newLn: j + 1, text: a[i] });
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        rows.push({ type: 'del', oldLn: i + 1, newLn: '', text: a[i] });
+        i += 1;
+      } else {
+        rows.push({ type: 'add', oldLn: '', newLn: j + 1, text: b[j] });
+        j += 1;
+      }
+    }
+    while (i < m) {
+      rows.push({ type: 'del', oldLn: i + 1, newLn: '', text: a[i] });
+      i += 1;
+    }
+    while (j < n) {
+      rows.push({ type: 'add', oldLn: '', newLn: j + 1, text: b[j] });
+      j += 1;
+    }
+    return rows;
+  }
+
+  let activeDiffBaseContent = '';
+
+  function renderDiffTable(baseContent, targetContent) {
+    if (!diffTableBodyEl) return;
+    const rows = computeLineDiff(baseContent, targetContent);
+    let added = 0;
+    let removed = 0;
+    diffTableBodyEl.innerHTML = rows
+      .map((r) => {
+        if (r.type === 'add') added += 1;
+        if (r.type === 'del') removed += 1;
+        const rowCls = r.type === 'add' ? 'diff-row-add' : r.type === 'del' ? 'diff-row-del' : 'diff-row-ctx';
+        const sign = r.type === 'add' ? '+' : r.type === 'del' ? '-' : ' ';
+        return `<tr class="${rowCls}">
+          <td class="diff-ln">${r.oldLn}</td>
+          <td class="diff-ln">${r.newLn}</td>
+          <td class="diff-sign">${sign}</td>
+          <td>${escapeHtml(r.text === '' ? ' ' : r.text)}</td>
+        </tr>`;
+      })
+      .join('');
+
+    if (diffSummaryBarEl) {
+      diffSummaryBarEl.innerHTML = `<span class="text-success fw-semibold">+${added} dòng thêm</span> • <span class="text-danger fw-semibold">-${removed} dòng xóa</span>`;
+    }
+  }
+
+  if (diffCompareTargetEl) {
+    diffCompareTargetEl.addEventListener('change', async () => {
+      const targetVal = diffCompareTargetEl.value;
+      if (targetVal === 'editor') {
+        renderDiffTable(activeDiffBaseContent, getEditorText());
+        return;
+      }
+      try {
+        const resp = await fetch(`${cfg.apiBase}/snapshots/${encodeURIComponent(targetVal)}`);
+        const data = await resp.json();
+        if (data.ok && data.snapshot) {
+          renderDiffTable(activeDiffBaseContent, data.snapshot.content || '');
+        }
+      } catch (_) {}
+    });
+  }
+
   if (snapshotListEl) {
     snapshotListEl.addEventListener('click', async (ev) => {
-      const btn = ev.target.closest('.btn-restore-snap');
-      if (!btn) return;
-      const snapId = btn.getAttribute('data-id');
-      if (!confirm('Khôi phục mã nguồn về phiên bản Snapshot này cho cả phòng?')) return;
-      try {
-        const resp = await fetch(`${cfg.apiBase}/snapshots/${snapId}`);
-        const data = await resp.json();
-        if (!data.ok || !data.snapshot) {
-          showToast(data.message || 'Không tải được Snapshot.', 'danger');
-          return;
+      const restoreBtn = ev.target.closest('.btn-restore-snap');
+      if (restoreBtn) {
+        const snapId = restoreBtn.getAttribute('data-id');
+        if (!confirm('Khôi phục mã nguồn về phiên bản Snapshot này cho cả phòng?')) return;
+        try {
+          const resp = await fetch(`${cfg.apiBase}/snapshots/${snapId}`);
+          const data = await resp.json();
+          if (!data.ok || !data.snapshot) {
+            showToast(data.message || 'Không tải được Snapshot.', 'danger');
+            return;
+          }
+          const content = data.snapshot.content || '';
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ relay_cmd: 'reset_snapshot', text: content }));
+          } else {
+            engine.loadBaseSnapshot(content);
+            setEditorTextPreservingCursor(engine.getText(), null);
+          }
+        } catch (_) {
+          showToast('Lỗi khi khôi phục Snapshot.', 'danger');
         }
-        const content = data.snapshot.content || '';
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ relay_cmd: 'reset_snapshot', text: content }));
-        } else {
-          engine.loadBaseSnapshot(content);
-          setEditorTextPreservingCursor(engine.getText(), null);
+        return;
+      }
+
+      const deleteBtn = ev.target.closest('.btn-delete-snap');
+      if (deleteBtn) {
+        const snapId = deleteBtn.getAttribute('data-id');
+        if (!confirm('Xóa vĩnh viễn phiên bản Snapshot này?')) return;
+        deleteBtn.disabled = true;
+        try {
+          const resp = await fetch(`${cfg.apiBase}/snapshots/${snapId}/delete`, {
+            method: 'POST',
+            headers: {
+              'X-CSRF-Token': cfg.csrfToken,
+            },
+          });
+          const data = await resp.json();
+          if (data.ok) {
+            showToast(data.message || 'Đã xóa Snapshot.', 'success');
+            refreshSnapshotsList();
+          } else {
+            showToast(data.message || 'Không thể xóa Snapshot.', 'danger');
+            deleteBtn.disabled = false;
+          }
+        } catch (_) {
+          showToast('Lỗi kết nối khi xóa Snapshot.', 'danger');
+          deleteBtn.disabled = false;
         }
-      } catch (_) {
-        showToast('Lỗi khi khôi phục Snapshot.', 'danger');
+        return;
+      }
+
+      const diffBtn = ev.target.closest('.btn-diff-snap');
+      if (diffBtn && diffModalEl) {
+        const snapId = diffBtn.getAttribute('data-id');
+        const snapLabel = diffBtn.getAttribute('data-label') || `#${snapId}`;
+        try {
+          const [snapResp, listResp] = await Promise.all([
+            fetch(`${cfg.apiBase}/snapshots/${snapId}`),
+            fetch(`${cfg.apiBase}/rooms/${encodeURIComponent(cfg.roomCode)}/snapshots`),
+          ]);
+          const snapData = await snapResp.json();
+          const listData = await listResp.json();
+          if (!snapData.ok || !snapData.snapshot) {
+            showToast(snapData.message || 'Không tải được Snapshot để so sánh.', 'danger');
+            return;
+          }
+
+          activeDiffBaseContent = snapData.snapshot.content || '';
+          if (diffBaseLabelEl) diffBaseLabelEl.textContent = snapLabel;
+          if (diffCompareTargetEl) {
+            let optionsHtml = '<option value="editor">Mã nguồn hiện tại trong Editor</option>';
+            if (listData.ok && Array.isArray(listData.snapshots)) {
+              listData.snapshots.forEach((item) => {
+                if (String(item.id) !== String(snapId)) {
+                  optionsHtml += `<option value="${item.id}">${escapeHtml(item.version_label)}</option>`;
+                }
+              });
+            }
+            diffCompareTargetEl.innerHTML = optionsHtml;
+            diffCompareTargetEl.value = 'editor';
+          }
+          renderDiffTable(activeDiffBaseContent, getEditorText());
+          if (window.bootstrap && window.bootstrap.Modal) {
+            window.bootstrap.Modal.getOrCreateInstance(diffModalEl).show();
+          }
+        } catch (_) {
+          showToast('Lỗi khi tải dữ liệu so sánh Snapshot.', 'danger');
+        }
       }
     });
   }

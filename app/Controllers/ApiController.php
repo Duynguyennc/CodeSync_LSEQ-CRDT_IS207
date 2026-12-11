@@ -13,6 +13,25 @@ class ApiController extends Controller
         }
     }
 
+    private function resolveRoomAccess(array $room): ?string
+    {
+        $user = Auth::user();
+        if ($user) {
+            if (($user['role_name'] ?? '') === 'admin') {
+                return 'owner';
+            }
+            $rmModel = new RoomMember();
+            $perm = $rmModel->getPermission((int)$room['id'], (int)$user['id']);
+            if ($perm !== null) {
+                return $perm;
+            }
+        }
+        if ($room['visibility'] === 'public' && $room['status'] === 'active') {
+            return 'viewer';
+        }
+        return null;
+    }
+
     public function searchRooms(): void
     {
         $scope = $_GET['scope'] ?? 'public';
@@ -21,14 +40,25 @@ class ApiController extends Controller
 
         $roomModel = new Room();
         if ($scope === 'public') {
-            $rooms = $roomModel->listPublic($keyword, $languageId ?: null, 50);
-        } else {
-            if (!Auth::check()) {
-                $this->json(['ok' => false, 'message' => 'Chưa đăng nhập.'], 401);
-                return;
-            }
-            $rooms = $roomModel->listByUser(Auth::id(), $keyword, $languageId ?: null, $scope);
+            $page = max(1, (int)($_GET['page'] ?? 1));
+            $perPage = min(50, max(1, (int)($_GET['per_page'] ?? 12)));
+            $total = $roomModel->countPublic($keyword, $languageId ?: null);
+            $meta = paginate($total, $page, $perPage);
+            $rooms = $roomModel->listPublic($keyword, $languageId ?: null, $meta['per_page'], $meta['offset']);
+            $this->json([
+                'ok' => true,
+                'count' => count($rooms),
+                'rooms' => $rooms,
+                'pagination' => $meta,
+            ]);
+            return;
         }
+
+        if (!Auth::check()) {
+            $this->json(['ok' => false, 'message' => 'Chưa đăng nhập.'], 401);
+            return;
+        }
+        $rooms = $roomModel->listByUser(Auth::id(), $keyword, $languageId ?: null, $scope);
 
         $this->json([
             'ok' => true,
@@ -65,6 +95,12 @@ class ApiController extends Controller
             return;
         }
 
+        if ($this->resolveRoomAccess($room) === null) {
+            $status = Auth::check() ? 403 : 401;
+            $this->json(['ok' => false, 'message' => 'Bạn không có quyền truy cập phòng này.'], $status);
+            return;
+        }
+
         $snapModel = new Snapshot();
         $snapshots = $snapModel->listByRoom((int)$room['id']);
         $this->json(['ok' => true, 'snapshots' => $snapshots]);
@@ -82,6 +118,11 @@ class ApiController extends Controller
         $room = $roomModel->findByCode($code);
         if (!$room) {
             $this->json(['ok' => false, 'message' => 'Không tìm thấy phòng.'], 404);
+            return;
+        }
+
+        if ($room['status'] === 'archived') {
+            $this->json(['ok' => false, 'message' => 'Phòng đang ở trạng thái Lưu trữ (chỉ đọc), không thể lưu Snapshot mới.'], 403);
             return;
         }
 
@@ -128,16 +169,10 @@ class ApiController extends Controller
             return;
         }
 
-        if ($room['visibility'] !== 'public') {
-            if (!Auth::check()) {
-                $this->json(['ok' => false, 'message' => 'Không có quyền truy cập.'], 401);
-                return;
-            }
-            $rmModel = new RoomMember();
-            if (!Auth::isAdmin() && $rmModel->getPermission((int)$room['id'], Auth::id()) === null) {
-                $this->json(['ok' => false, 'message' => 'Không có quyền truy cập.'], 403);
-                return;
-            }
+        if ($this->resolveRoomAccess($room) === null) {
+            $status = Auth::check() ? 403 : 401;
+            $this->json(['ok' => false, 'message' => 'Không có quyền truy cập.'], $status);
+            return;
         }
 
         $this->json(['ok' => true, 'snapshot' => $snap]);
@@ -158,6 +193,18 @@ class ApiController extends Controller
             return;
         }
 
+        $roomModel = new Room();
+        $room = $roomModel->findById((int)$snap['room_id']);
+        if (!$room) {
+            $this->json(['ok' => false, 'message' => 'Phòng không tồn tại.'], 404);
+            return;
+        }
+
+        if ($room['status'] === 'archived' && !Auth::isAdmin()) {
+            $this->json(['ok' => false, 'message' => 'Phòng đã lưu trữ (chỉ đọc), không thể xóa Snapshot.'], 403);
+            return;
+        }
+
         $rmModel = new RoomMember();
         $perm = Auth::isAdmin() ? 'owner' : $rmModel->getPermission((int)$snap['room_id'], Auth::id());
         if ($perm !== 'owner' && (int)$snap['created_by'] !== Auth::id()) {
@@ -167,6 +214,42 @@ class ApiController extends Controller
 
         $snapModel->delete((int)$id);
         $this->json(['ok' => true, 'message' => 'Đã xóa Snapshot.']);
+    }
+
+    public function issueWsToken(string $code): void
+    {
+        $roomModel = new Room();
+        $room = $roomModel->findByCode($code);
+        if (!$room) {
+            $this->json(['ok' => false, 'message' => 'Không tìm thấy phòng.'], 404);
+            return;
+        }
+
+        $perm = $this->resolveRoomAccess($room);
+        if ($perm === null) {
+            $status = Auth::check() ? 403 : 401;
+            $this->json(['ok' => false, 'message' => 'Không có quyền truy cập phòng này.'], $status);
+            return;
+        }
+
+        $effectivePermission = ($room['status'] === 'archived') ? 'viewer' : $perm;
+        $user = Auth::user();
+        $displayName = $user ? $user['full_name'] : ('Khách-' . substr(session_id() ?: bin2hex(random_bytes(3)), 0, 4));
+        $subId = $user ? ('user_' . $user['id']) : ('guest_' . substr(md5(session_id() ?: uniqid('', true)), 0, 6));
+
+        $wsToken = Jwt::encode([
+            'sub' => $subId,
+            'user_id' => $user ? (int)$user['id'] : 0,
+            'name' => $displayName,
+            'room_code' => $room['room_code'],
+            'permission' => $effectivePermission,
+        ], JWT_SECRET, JWT_TTL);
+
+        $this->json([
+            'ok' => true,
+            'wsToken' => $wsToken,
+            'permission' => $effectivePermission,
+        ]);
     }
 
     public function updateMember(string $code): void
@@ -219,10 +302,19 @@ class ApiController extends Controller
         $keyword = trim($_GET['q'] ?? '');
         $roleId = isset($_GET['role_id']) ? (int)$_GET['role_id'] : null;
         $status = trim($_GET['status'] ?? '');
+        $page = max(1, (int)($_GET['page'] ?? 1));
+        $perPage = min(50, max(1, (int)($_GET['per_page'] ?? 15)));
 
         $userModel = new User();
-        $users = $userModel->search($keyword, $roleId ?: null, $status);
-        $this->json(['ok' => true, 'users' => $users]);
+        $total = $userModel->countSearch($keyword, $roleId ?: null, $status);
+        $meta = paginate($total, $page, $perPage);
+        $users = $userModel->search($keyword, $roleId ?: null, $status, $meta['per_page'], $meta['offset']);
+        $this->json([
+            'ok' => true,
+            'users' => $users,
+            'pagination' => $meta,
+            'current_user_id' => Auth::id(),
+        ]);
     }
 
     public function adminSearchRooms(): void
@@ -234,9 +326,17 @@ class ApiController extends Controller
         $keyword = trim($_GET['q'] ?? '');
         $langId = isset($_GET['language_id']) ? (int)$_GET['language_id'] : null;
         $status = trim($_GET['status'] ?? '');
+        $page = max(1, (int)($_GET['page'] ?? 1));
+        $perPage = min(50, max(1, (int)($_GET['per_page'] ?? 15)));
 
         $roomModel = new Room();
-        $rooms = $roomModel->listAllAdmin($keyword, $langId ?: null, $status);
-        $this->json(['ok' => true, 'rooms' => $rooms]);
+        $total = $roomModel->countAllAdmin($keyword, $langId ?: null, $status);
+        $meta = paginate($total, $page, $perPage);
+        $rooms = $roomModel->listAllAdmin($keyword, $langId ?: null, $status, $meta['per_page'], $meta['offset']);
+        $this->json([
+            'ok' => true,
+            'rooms' => $rooms,
+            'pagination' => $meta,
+        ]);
     }
 }

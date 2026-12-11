@@ -105,7 +105,29 @@ class Room
         return $row ?: null;
     }
 
-    public function listPublic(string $keyword = '', ?int $languageId = null, int $limit = 30): array
+    public function countPublic(string $keyword = '', ?int $languageId = null): int
+    {
+        $sql = 'SELECT COUNT(*) FROM rooms r WHERE r.visibility = "public" AND r.status = "active"';
+        $params = [];
+
+        if ($keyword !== '') {
+            $sql .= ' AND (r.title LIKE ? OR r.room_code LIKE ? OR r.description LIKE ?)';
+            $like = '%' . $keyword . '%';
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+        }
+        if ($languageId !== null && $languageId > 0) {
+            $sql .= ' AND r.language_id = ?';
+            $params[] = $languageId;
+        }
+
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute($params);
+        return (int)$stmt->fetchColumn();
+    }
+
+    public function listPublic(string $keyword = '', ?int $languageId = null, int $limit = 30, int $offset = 0): array
     {
         $sql = 'SELECT r.*,
                        l.name AS language_name, l.file_ext, l.badge_color,
@@ -130,7 +152,7 @@ class Room
             $params[] = $languageId;
         }
 
-        $sql .= ' ORDER BY r.updated_at DESC LIMIT ' . max(1, (int)$limit);
+        $sql .= ' ORDER BY r.updated_at DESC LIMIT ' . max(1, (int)$limit) . ' OFFSET ' . max(0, (int)$offset);
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         return $stmt->fetchAll();
@@ -174,8 +196,42 @@ class Room
         return $stmt->fetchAll();
     }
 
-    public function listAllAdmin(string $keyword = '', ?int $languageId = null, string $status = ''): array
+    public function countAllAdmin(string $keyword = '', ?int $languageId = null, string $status = ''): int
     {
+        $sql = 'SELECT COUNT(*)
+                FROM rooms r
+                INNER JOIN users u ON u.id = r.owner_id
+                WHERE 1=1';
+        $params = [];
+
+        if ($keyword !== '') {
+            $sql .= ' AND (r.title LIKE ? OR r.room_code LIKE ? OR u.full_name LIKE ?)';
+            $like = '%' . $keyword . '%';
+            $params[] = $like;
+            $params[] = $like;
+            $params[] = $like;
+        }
+        if ($languageId !== null && $languageId > 0) {
+            $sql .= ' AND r.language_id = ?';
+            $params[] = $languageId;
+        }
+        if ($status !== '' && in_array($status, ['active', 'archived'], true)) {
+            $sql .= ' AND r.status = ?';
+            $params[] = $status;
+        }
+
+        $stmt = $this->db->prepare($sql);
+        $stmt->execute($params);
+        return (int)$stmt->fetchColumn();
+    }
+
+    public function listAllAdmin(
+        string $keyword = '',
+        ?int $languageId = null,
+        string $status = '',
+        ?int $limit = null,
+        int $offset = 0
+    ): array {
         $sql = 'SELECT r.*,
                        l.name AS language_name, l.file_ext, l.badge_color,
                        u.full_name AS owner_name, u.email AS owner_email,
@@ -204,6 +260,9 @@ class Room
         }
 
         $sql .= ' ORDER BY r.created_at DESC';
+        if ($limit !== null) {
+            $sql .= ' LIMIT ' . max(1, $limit) . ' OFFSET ' . max(0, $offset);
+        }
         $stmt = $this->db->prepare($sql);
         $stmt->execute($params);
         return $stmt->fetchAll();

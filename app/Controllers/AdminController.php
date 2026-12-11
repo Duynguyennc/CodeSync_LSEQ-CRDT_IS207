@@ -56,14 +56,21 @@ class AdminController extends Controller
         Auth::requireAdmin();
         $userModel = new User();
         $keyword = trim($_GET['q'] ?? '');
+        $roleId = isset($_GET['role_id']) ? (int)$_GET['role_id'] : null;
         $status = trim($_GET['status'] ?? '');
-        $users = $userModel->search($keyword, null, $status);
+        $page = max(1, (int)($_GET['page'] ?? 1));
+
+        $total = $userModel->countSearch($keyword, $roleId ?: null, $status);
+        $pagination = paginate($total, $page, 15);
+        $users = $userModel->search($keyword, $roleId ?: null, $status, $pagination['per_page'], $pagination['offset']);
 
         $this->view('admin/users', [
             'pageTitle' => 'Quản lý Người dùng — Admin CodeSync',
             'users' => $users,
             'keyword' => $keyword,
+            'selectedRoleId' => $roleId,
             'selectedStatus' => $status,
+            'pagination' => $pagination,
         ], 'admin');
     }
 
@@ -161,8 +168,11 @@ class AdminController extends Controller
         $keyword = trim($_GET['q'] ?? '');
         $langId = isset($_GET['language_id']) ? (int)$_GET['language_id'] : null;
         $status = trim($_GET['status'] ?? '');
+        $page = max(1, (int)($_GET['page'] ?? 1));
 
-        $rooms = $roomModel->listAllAdmin($keyword, $langId ?: null, $status);
+        $total = $roomModel->countAllAdmin($keyword, $langId ?: null, $status);
+        $pagination = paginate($total, $page, 15);
+        $rooms = $roomModel->listAllAdmin($keyword, $langId ?: null, $status, $pagination['per_page'], $pagination['offset']);
         $languages = $langModel->all();
 
         $this->view('admin/rooms', [
@@ -172,6 +182,7 @@ class AdminController extends Controller
             'keyword' => $keyword,
             'selectedLanguageId' => $langId,
             'selectedStatus' => $status,
+            'pagination' => $pagination,
         ], 'admin');
     }
 
@@ -253,9 +264,18 @@ class AdminController extends Controller
         $ext = trim($_POST['file_ext'] ?? '.txt');
         $color = trim($_POST['badge_color'] ?? '#0d6efd');
 
+        if ($name === '' || $slug === '') {
+            $this->flash('danger', 'Tên ngôn ngữ và slug không được để trống.');
+            $this->redirect('admin/languages');
+        }
+
         $langModel = new Language();
-        $langModel->update((int)$id, $name, $slug, $mode, $ext, $color);
-        $this->flash('success', 'Đã cập nhật cấu hình ngôn ngữ.');
+        try {
+            $langModel->update((int)$id, $name, $slug, $mode, $ext, $color);
+            $this->flash('success', "Đã cập nhật cấu hình ngôn ngữ '{$name}'.");
+        } catch (PDOException $e) {
+            $this->flash('danger', 'Tên ngôn ngữ hoặc slug đã tồn tại.');
+        }
         $this->redirect('admin/languages');
     }
 
@@ -278,7 +298,7 @@ class AdminController extends Controller
     {
         Auth::requireAdmin();
         $logDir = STORAGE_PATH . DIRECTORY_SEPARATOR . 'mail_logs';
-        $logs = [];
+        $allLogs = [];
 
         if (is_dir($logDir)) {
             $files = glob($logDir . DIRECTORY_SEPARATOR . '*.json') ?: [];
@@ -286,14 +306,19 @@ class AdminController extends Controller
             foreach ($files as $file) {
                 $decoded = json_decode((string)file_get_contents($file), true);
                 if (is_array($decoded)) {
-                    $logs[] = $decoded;
+                    $allLogs[] = $decoded;
                 }
             }
         }
 
+        $page = max(1, (int)($_GET['page'] ?? 1));
+        $pagination = paginate(count($allLogs), $page, 15);
+        $logs = array_slice($allLogs, $pagination['offset'], $pagination['per_page']);
+
         $this->view('admin/mail_logs', [
             'pageTitle' => 'Nhật ký Email (Mail Outbox) — Admin CodeSync',
             'logs' => $logs,
+            'pagination' => $pagination,
         ], 'admin');
     }
 

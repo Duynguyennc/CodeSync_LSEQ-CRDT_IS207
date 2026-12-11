@@ -98,9 +98,9 @@ class RoomController extends Controller
             $this->redirect('dashboard');
         }
 
-        if ($room['status'] === 'archived' && $permission !== 'owner') {
-            $permission = 'viewer';
-        }
+        $isOwner = ($permission === 'owner');
+        $isArchived = ($room['status'] === 'archived');
+        $effectivePermission = $isArchived ? 'viewer' : $permission;
 
         $rmModel = new RoomMember();
         $snapModel = new Snapshot();
@@ -118,13 +118,15 @@ class RoomController extends Controller
             'user_id' => $user ? (int)$user['id'] : 0,
             'name' => $displayName,
             'room_code' => $room['room_code'],
-            'permission' => $permission,
+            'permission' => $effectivePermission,
         ], JWT_SECRET, JWT_TTL);
 
         $this->view('rooms/editor', [
             'pageTitle' => $room['title'] . ' [' . $room['room_code'] . '] — CodeSync',
             'room' => $room,
-            'permission' => $permission,
+            'permission' => $effectivePermission,
+            'isOwner' => $isOwner,
+            'isArchived' => $isArchived,
             'members' => $members,
             'snapshots' => $snapshots,
             'initialCode' => $latestSnapshot ? $latestSnapshot['content'] : '',
@@ -306,8 +308,20 @@ class RoomController extends Controller
             $this->flash('danger', 'Lời mời không tồn tại.');
             $this->redirect('dashboard');
         }
-        if (strtotime($inv['expires_at']) < time()) {
+        if ($inv['status'] === 'accepted') {
+            $this->flash('warning', 'Lời mời này đã được sử dụng trước đó.');
+            $this->redirect('dashboard');
+        }
+        if ($inv['status'] === 'expired' || strtotime($inv['expires_at']) < time()) {
+            $invModel->markExpired((int)$inv['id']);
             $this->flash('danger', 'Lời mời đã hết hạn.');
+            $this->redirect('dashboard');
+        }
+
+        $currentEmail = strtolower(trim(Auth::user()['email'] ?? ''));
+        $inviteeEmail = strtolower(trim($inv['invitee_email'] ?? ''));
+        if (!Auth::isAdmin() && $currentEmail !== $inviteeEmail) {
+            $this->flash('danger', "Lời mời này được gửi cho địa chỉ {$inv['invitee_email']}. Vui lòng đăng nhập đúng tài khoản để xác nhận.");
             $this->redirect('dashboard');
         }
 
@@ -320,6 +334,30 @@ class RoomController extends Controller
 
         $this->flash('success', "Bạn đã tham gia phòng '{$inv['room_title']}' với quyền {$inv['permission']}.");
         $this->redirect('rooms/' . $inv['room_code']);
+    }
+
+    public function deleteInvitation(string $code, string $id): void
+    {
+        Auth::requireLogin();
+        $this->requireValidCsrf();
+
+        $roomModel = new Room();
+        $room = $roomModel->findByCode($code);
+        if (!$room || $this->resolveAccess($room) !== 'owner') {
+            $this->flash('danger', 'Chỉ chủ phòng mới có quyền thu hồi lời mời.');
+            $this->redirect('dashboard');
+        }
+
+        $invModel = new Invitation();
+        $inv = $invModel->findById((int)$id);
+        if (!$inv || (int)$inv['room_id'] !== (int)$room['id']) {
+            $this->flash('danger', 'Không tìm thấy lời mời trong phòng này.');
+            $this->redirect('rooms/' . $room['room_code'] . '/settings');
+        }
+
+        $invModel->delete((int)$inv['id']);
+        $this->flash('success', "Đã thu hồi lời mời gửi tới {$inv['invitee_email']}.");
+        $this->redirect('rooms/' . $room['room_code'] . '/settings');
     }
 
     public function joinByCode(): void

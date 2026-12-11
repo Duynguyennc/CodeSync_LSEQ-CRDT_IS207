@@ -46,7 +46,7 @@ class AuthController extends Controller
         clearOldInput();
         $this->flash('success', 'Đăng nhập thành công! Chào mừng ' . $user['full_name'] . '.');
 
-        if ($next !== '' && str_starts_with($next, '/')) {
+        if (isSafeRelativeRedirect($next)) {
             header('Location: ' . $next);
             exit;
         }

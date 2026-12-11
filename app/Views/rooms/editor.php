@@ -1,5 +1,8 @@
 <?php
 $canEdit = in_array($permission, ['owner', 'editor'], true);
+$isOwnerFlag = !empty($isOwner);
+$isArchivedFlag = !empty($isArchived);
+$currentUserId = Auth::id() ?? 0;
 $extraHeadHtml = <<<HTML
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.min.css" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/theme/material-darker.min.css" />
@@ -8,6 +11,11 @@ HTML;
 
 <div class="container-fluid px-3 px-lg-4 py-3">
   <div id="editorToastArea"></div>
+  <?php if ($isArchivedFlag): ?>
+    <div class="alert alert-warning py-2 px-3 small mb-3">
+      <i class="bi bi-archive me-1"></i>Phòng này đang ở trạng thái <strong>Archived (Chỉ đọc)</strong>. Mọi chỉnh sửa và lưu Snapshot đã bị khóa.
+    </div>
+  <?php endif; ?>
 
   <!-- Room Toolbar -->
   <div class="card shadow-sm mb-3">
@@ -19,6 +27,9 @@ HTML;
         <span class="badge text-bg-<?= $canEdit ? 'primary' : 'secondary' ?>">
           Quyền: <?= e($permission) ?>
         </span>
+        <?php if ($isArchivedFlag): ?>
+          <span class="badge text-bg-dark">Archived</span>
+        <?php endif; ?>
         <span id="wsStatusBadge" class="badge bg-secondary">Đang kết nối...</span>
         <span id="pendingOpsBadge" class="badge bg-warning text-dark d-none" title="Số gói tin chờ đồng bộ">0</span>
       </div>
@@ -40,11 +51,15 @@ HTML;
           <i class="bi bi-link-45deg me-1"></i>Copy Link
         </button>
 
+        <button type="button" id="downloadCodeBtn" class="btn btn-outline-success btn-sm" title="Tải xuống mã nguồn hiện tại">
+          <i class="bi bi-download me-1"></i>Tải file
+        </button>
+
         <a href="<?= e(url('rooms/' . $room['room_code'] . '/print')) ?>" target="_blank" class="btn btn-outline-dark btn-sm">
           <i class="bi bi-printer me-1"></i>In mã nguồn
         </a>
 
-        <?php if ($permission === 'owner'): ?>
+        <?php if ($isOwnerFlag): ?>
           <a href="<?= e(url('rooms/' . $room['room_code'] . '/settings')) ?>" class="btn btn-dark btn-sm">
             <i class="bi bi-gear me-1"></i>Cài đặt &amp; Mời
           </a>
@@ -141,9 +156,17 @@ HTML;
                       <a class="btn btn-outline-secondary" target="_blank" href="<?= e(url('rooms/' . $room['room_code'] . '/print?snapshot_id=' . $s['id'])) ?>" title="In phiên bản này">
                         <i class="bi bi-printer"></i>
                       </a>
+                      <button type="button" class="btn btn-outline-info btn-diff-snap" data-id="<?= (int)$s['id'] ?>" data-label="<?= e($s['version_label']) ?>" title="So sánh với Editor">
+                        <i class="bi bi-file-diff"></i>
+                      </button>
                       <?php if ($canEdit): ?>
-                        <button class="btn btn-outline-primary btn-restore-snap" data-id="<?= (int)$s['id'] ?>" title="Khôi phục">
+                        <button type="button" class="btn btn-outline-primary btn-restore-snap" data-id="<?= (int)$s['id'] ?>" title="Khôi phục">
                           <i class="bi bi-arrow-counterclockwise"></i>
+                        </button>
+                      <?php endif; ?>
+                      <?php if (!$isArchivedFlag && ($isOwnerFlag || ((int)$currentUserId > 0 && (int)$s['created_by'] === (int)$currentUserId))): ?>
+                        <button type="button" class="btn btn-outline-danger btn-delete-snap" data-id="<?= (int)$s['id'] ?>" title="Xóa Snapshot">
+                          <i class="bi bi-trash"></i>
                         </button>
                       <?php endif; ?>
                     </div>
@@ -159,7 +182,7 @@ HTML;
       <div class="card shadow-sm">
         <div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center">
           <span><i class="bi bi-people text-primary me-1"></i>Thành viên phòng (<?= count($members) ?>)</span>
-          <?php if ($permission === 'owner'): ?>
+          <?php if ($isOwnerFlag): ?>
             <a href="<?= e(url('rooms/' . $room['room_code'] . '/settings')) ?>" class="small text-decoration-none">+ Mời</a>
           <?php endif; ?>
         </div>
@@ -181,11 +204,49 @@ HTML;
   </div>
 </div>
 
+<!-- Snapshot Diff Modal -->
+<div class="modal fade" id="snapshotDiffModal" tabindex="-1">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title fw-bold">
+          <i class="bi bi-file-diff text-primary me-2"></i>So sánh phiên bản Snapshot
+        </h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="row g-2 align-items-center mb-3 small">
+          <div class="col-md-6">
+            <strong>Phiên bản gốc (Cũ):</strong> <span id="diffBaseLabel" class="badge text-bg-secondary">-</span>
+          </div>
+          <div class="col-md-6 d-flex align-items-center gap-2">
+            <label for="diffCompareTarget" class="fw-semibold text-nowrap mb-0">So sánh với:</label>
+            <select id="diffCompareTarget" class="form-select form-select-sm">
+              <option value="editor">Mã nguồn hiện tại trong Editor</option>
+            </select>
+          </div>
+        </div>
+        <div id="diffSummaryBar" class="small text-muted mb-2"></div>
+        <div class="border rounded overflow-auto" style="max-height: 60vh;">
+          <table class="diff-table">
+            <tbody id="diffTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <?php
 $editorConfigJson = json_encode([
     'roomCode' => $room['room_code'],
+    'roomTitle' => $room['title'],
+    'fileExt' => $room['file_ext'],
     'codemirrorMode' => $room['codemirror_mode'],
     'canEdit' => $canEdit,
+    'isOwner' => $isOwnerFlag,
+    'isArchived' => $isArchivedFlag,
+    'currentUserId' => (int)$currentUserId,
     'displayName' => $displayName,
     'initialCode' => $initialCode,
     'relayWsUrl' => RELAY_WS_URL,

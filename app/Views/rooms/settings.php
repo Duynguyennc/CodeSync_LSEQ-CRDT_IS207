@@ -145,7 +145,15 @@
                   <strong><?= e($inv['invitee_email']) ?></strong> (<?= e($inv['permission']) ?>)
                   <div class="text-muted" style="font-size:11px;">Link: <code>/invitations/accept?token=<?= e($inv['token']) ?></code></div>
                 </div>
-                <span class="badge text-bg-<?= $inv['status'] === 'accepted' ? 'success' : 'warning' ?>"><?= e($inv['status']) ?></span>
+                <div class="d-flex align-items-center gap-2">
+                  <span class="badge text-bg-<?= $inv['status'] === 'accepted' ? 'success' : ($inv['status'] === 'expired' ? 'secondary' : 'warning') ?>"><?= e($inv['status']) ?></span>
+                  <?php if ($inv['status'] === 'pending'): ?>
+                    <form method="POST" action="<?= e(url('rooms/' . $room['room_code'] . '/invitations/' . $inv['id'] . '/delete')) ?>" class="d-inline" onsubmit="return confirm('Thu hồi lời mời này?');">
+                      <input type="hidden" name="_csrf" value="<?= e(Auth::csrfToken()) ?>" />
+                      <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-2">Thu hồi</button>
+                    </form>
+                  <?php endif; ?>
+                </div>
               </li>
             <?php endforeach; ?>
           <?php endif; ?>
