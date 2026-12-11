@@ -55,11 +55,23 @@
       this.baseBit = baseBit;
       this.step = step;
       this.START_POS = [0];
-      this.END_POS = [1 << baseBit]; // 16
+      this.END_POS = [2 ** baseBit]; // 16
     }
 
     maxVal(depth) {
-      return 1 << (this.baseBit + depth);
+      return 2 ** Math.min(30, this.baseBit + depth);
+    }
+
+    _strategyForPrefix(prefix, depth) {
+      if (depth === 0) return '+';
+      let hash = 2166136261;
+      for (let i = 0; i < prefix.length; i++) {
+        hash ^= prefix[i] & 0xffffffff;
+        hash = Math.imul(hash, 16777619);
+      }
+      hash ^= depth;
+      hash = Math.imul(hash, 16777619);
+      return (hash >>> 0) % 2 === 0 ? '+' : '-';
     }
 
     allocateBetween(leftPos, rightPos) {
@@ -80,7 +92,9 @@
         const diff = rVal - lVal;
         if (diff > 1) {
           const stepVal = Math.min(this.step, diff - 1);
-          const newVal = lVal + (Math.floor(Math.random() * stepVal) + 1);
+          const strategy = this._strategyForPrefix(prefix, depth);
+          const offset = Math.floor(Math.random() * stepVal) + 1;
+          const newVal = strategy === '+' ? lVal + offset : rVal - offset;
           return prefix.concat([newVal]);
         }
         prefix.push(lVal);
@@ -95,7 +109,7 @@
       if (count <= 0) return [];
       const positions = [];
       let depth = 0;
-      while (1 << (this.baseBit + depth) <= count + 1) {
+      while (this.maxVal(depth) <= count + 1 && this.baseBit + depth < 30) {
         depth += 1;
       }
       const maxD = this.maxVal(depth);

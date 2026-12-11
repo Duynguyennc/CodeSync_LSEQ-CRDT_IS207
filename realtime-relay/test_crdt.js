@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('assert');
-const { CRDTEngine, computeDiff } = require('../public/assets/js/crdt_lseq.js');
+const { CRDTEngine, LSEQAllocator, comparePos, computeDiff } = require('../public/assets/js/crdt_lseq.js');
 
 // 1. Concurrent inserts at index 0 by Alice & Bob converge regardless of delivery order
 {
@@ -80,6 +80,37 @@ const { CRDTEngine, computeDiff } = require('../public/assets/js/crdt_lseq.js');
   assert.strictEqual(diff.index, 6);
   assert.strictEqual(diff.deleteCount, 0);
   assert.strictEqual(diff.insertText, 'CodeSync ');
+}
+
+// 4. Deep depth > 30 must not overflow 32-bit signed int & LSEQ-hash prepend convergence
+{
+  const alloc = new LSEQAllocator(4, 10);
+  for (let d = 0; d <= 40; d++) {
+    const mv = alloc.maxVal(d);
+    assert.ok(mv > 0, `maxVal(${d}) must be strictly positive, got ${mv}`);
+  }
+  assert.strictEqual(alloc.maxVal(35), 2 ** 30);
+
+  const deepLeft = new Array(36).fill(0);
+  const deepRight = new Array(35).fill(0).concat([1]);
+  const mid = alloc.allocateBetween(deepLeft, deepRight);
+  assert.strictEqual(comparePos(deepLeft, mid), -1);
+  assert.strictEqual(comparePos(mid, deepRight), -1);
+
+  // Reverse prepend stress test (150 chars inserted at index 0)
+  const p1 = new CRDTEngine('Prep1', 4);
+  const p2 = new CRDTEngine('Prep2', 4);
+  const ops = [];
+  let maxDepth = 0;
+  for (let i = 0; i < 150; i++) {
+    const op = p1.localInsert(String.fromCharCode(65 + (i % 26)), 0);
+    if (op.atom.pos.length > maxDepth) maxDepth = op.atom.pos.length;
+    ops.push(op);
+  }
+  ops.slice().reverse().forEach((op) => p2.applyRemoteOp(op));
+  assert.strictEqual(p1.getText(), p2.getText());
+  assert.strictEqual(p1.getText().length, 150);
+  assert.ok(maxDepth < 50, `Expected bounded depth under LSEQ-hash, got ${maxDepth}`);
 }
 
 console.log('[OK] All JS CRDT LSEQ unit tests passed!');

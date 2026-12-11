@@ -163,6 +163,7 @@ function createRelayServer(options = {}) {
       const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
       const payload = JSON.stringify({
         roomCode,
+        epoch: room.epoch || 0,
         initialized: room.initialized,
         baseSnapshot: room.baseSnapshot,
         packetHistory: room.packetHistory,
@@ -209,6 +210,7 @@ function createRelayServer(options = {}) {
       const raw = fs.readFileSync(filePath, 'utf8');
       const data = JSON.parse(raw);
       return {
+        epoch: Number(data.epoch || 0),
         initialized: Boolean(data.initialized),
         baseSnapshot: String(data.baseSnapshot || ''),
         packetHistory: Array.isArray(data.packetHistory) ? data.packetHistory : [],
@@ -224,6 +226,7 @@ function createRelayServer(options = {}) {
       const saved = loadRoomFromDisk(key);
       rooms.set(key, {
         clients: new Set(),
+        epoch: saved ? saved.epoch : 0,
         baseSnapshot: saved ? saved.baseSnapshot : '',
         initialized: saved ? saved.initialized : false,
         packetHistory: saved ? saved.packetHistory : [],
@@ -357,12 +360,19 @@ function createRelayServer(options = {}) {
 
       // 1. Sync request from client (new joiner or reconnect after offline)
       if (parsed.relay_cmd === 'sync') {
-        const fromOffset = Math.max(0, Number(parsed.from_offset || 0));
-        const missed = room.packetHistory.slice(fromOffset);
+        const clientEpoch =
+          parsed.epoch !== undefined && parsed.epoch !== null ? Number(parsed.epoch) : null;
+        const roomEpoch = room.epoch || 0;
+        const effectiveOffset =
+          clientEpoch !== null && clientEpoch !== roomEpoch
+            ? 0
+            : Math.max(0, Number(parsed.from_offset || 0));
+        const missed = room.packetHistory.slice(effectiveOffset);
         ws.send(
           JSON.stringify({
             relay_cmd: 'sync_batch',
             room_code: roomCode,
+            epoch: roomEpoch,
             initialized: room.initialized,
             base_snapshot: room.baseSnapshot,
             current_offset: room.packetHistory.length,
@@ -394,6 +404,7 @@ function createRelayServer(options = {}) {
           );
           return;
         }
+        room.epoch = (room.epoch || 0) + 1;
         room.baseSnapshot = String(parsed.text || '');
         room.packetHistory = [];
         room.initialized = true;
@@ -402,6 +413,7 @@ function createRelayServer(options = {}) {
         broadcastToRoom(room, {
           relay_cmd: 'base_reset',
           room_code: roomCode,
+          epoch: room.epoch,
           base_snapshot: room.baseSnapshot,
           current_offset: 0,
           actor: name,

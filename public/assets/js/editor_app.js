@@ -8,8 +8,15 @@
   const cfg = window.CODESYNC_EDITOR_CONFIG;
   if (!cfg || !window.CodeSyncCRDT) return;
 
+  function makeSiteSuffix() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID().slice(0, 8);
+    }
+    return Math.random().toString(36).slice(2, 10).padEnd(8, '0');
+  }
+
   const { CRDTEngine, computeDiff } = window.CodeSyncCRDT;
-  const siteId = cfg.displayName + '#' + Math.floor(100 + Math.random() * 900);
+  const siteId = cfg.displayName + '#' + makeSiteSuffix();
   const engine = new CRDTEngine(siteId, 4);
   engine.loadBaseSnapshot(cfg.initialCode || '');
 
@@ -19,6 +26,8 @@
   let isOfflineMode = false;
   let networkDelayMs = 0;
   let lastRelaySeq = 0;
+  let localEpoch = null;
+  let hasSyncedOnce = false;
   let pendingOutgoing = [];
   let isApplyingProgrammatic = false;
   let lastSyncedText = engine.getText();
@@ -443,7 +452,7 @@
       reconnectDelayMs = 2500;
       updateConnectionUI();
       addLog('SYS', `Đã kết nối Relay phòng ${cfg.roomCode}`, null);
-      ws.send(JSON.stringify({ relay_cmd: 'sync', from_offset: lastRelaySeq }));
+      ws.send(JSON.stringify({ relay_cmd: 'sync', from_offset: lastRelaySeq, epoch: localEpoch }));
     };
 
     ws.onmessage = (evt) => {
@@ -482,13 +491,38 @@
       }
 
       if (data.relay_cmd === 'sync_batch') {
+        const serverEpoch = Number(data.epoch || 0);
+        const epochChanged = localEpoch !== null && serverEpoch !== localEpoch;
+        const packets = data.packets || [];
+
+        if (epochChanged) {
+          pendingOutgoing = [];
+          clearAllRemoteCursors();
+          engine.loadBaseSnapshot(data.base_snapshot || '');
+          lastRelaySeq = 0;
+          packets.forEach((raw) => {
+            const op = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            const res = engine.applyRemoteOpWithInfo(op);
+            if (res.applied) {
+              addLog('IN', `[Sync] Nạp ${op.action.toUpperCase()} từ ${op.client_id}`, op);
+            }
+          });
+          localEpoch = serverEpoch;
+          hasSyncedOnce = true;
+          lastRelaySeq = Math.max(lastRelaySeq, Number(data.current_offset || 0));
+          setEditorTextPreservingCursor(engine.getText(), null);
+          renderInspector();
+          updateConnectionUI();
+          showToast('Phòng đã được khôi phục về Snapshot mới trong lúc bạn ngoại tuyến.', 'info');
+          return;
+        }
+
         if (!data.initialized && cfg.canEdit && (cfg.initialCode || '').length > 0) {
           ws.send(JSON.stringify({ relay_cmd: 'init_snapshot', text: cfg.initialCode }));
-        } else if (data.initialized && lastRelaySeq === 0) {
+        } else if (data.initialized && !hasSyncedOnce) {
           engine.loadBaseSnapshot(data.base_snapshot || '');
         }
 
-        const packets = data.packets || [];
         packets.forEach((raw) => {
           const op = typeof raw === 'string' ? JSON.parse(raw) : raw;
           const res = engine.applyRemoteOpWithInfo(op);
@@ -496,6 +530,15 @@
             addLog('IN', `[Sync] Nạp ${op.action.toUpperCase()} từ ${op.client_id}`, op);
           }
         });
+
+        if (data.initialized && !hasSyncedOnce && pendingOutgoing.length > 0) {
+          pendingOutgoing.forEach((op) => {
+            engine.applyRemoteOpWithInfo(op);
+          });
+        }
+
+        localEpoch = serverEpoch;
+        hasSyncedOnce = true;
         lastRelaySeq = Math.max(lastRelaySeq, Number(data.current_offset || 0));
         setEditorTextPreservingCursor(engine.getText(), null);
         renderInspector();
@@ -504,11 +547,15 @@
       }
 
       if (data.relay_cmd === 'base_reset') {
+        pendingOutgoing = [];
         clearAllRemoteCursors();
         engine.loadBaseSnapshot(data.base_snapshot || '');
+        localEpoch = Number(data.epoch || 0);
+        hasSyncedOnce = true;
         lastRelaySeq = 0;
         setEditorTextPreservingCursor(engine.getText(), null);
         renderInspector();
+        updateConnectionUI();
         showToast(`${data.actor || 'Thành viên'} đã khôi phục Snapshot mới.`, 'info');
         return;
       }

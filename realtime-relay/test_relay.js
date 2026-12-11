@@ -211,8 +211,60 @@ async function runTests() {
     charlieCrdt.loadBaseSnapshot(syncBatch.base_snapshot);
     syncBatch.packets.forEach((raw) => charlieCrdt.applyRemoteOp(JSON.parse(raw)));
     assert.strictEqual(charlieCrdt.getText(), 'hello!');
+    assert.strictEqual(syncBatch.epoch, 0);
 
+    // 5. Epoch bump on reset_snapshot + stale-epoch offline client sync + disk persistence
+    const aliceConn2 = await connectClient(port2, ownerToken);
+    await aliceConn2.nextMessage((m) => m.relay_cmd === 'presence');
+    aliceConn2.ws.send(JSON.stringify({ relay_cmd: 'reset_snapshot', text: 'v2' }));
+    const resetEvt = await charlieConn.nextMessage((m) => m.relay_cmd === 'base_reset');
+    assert.strictEqual(resetEvt.epoch, 1);
+    assert.strictEqual(resetEvt.base_snapshot, 'v2');
+
+    const aliceCrdt2 = new CRDTEngine('Alice', 4);
+    aliceCrdt2.loadBaseSnapshot('v2');
+    const opV2 = aliceCrdt2.localInsert('!', 2);
+    aliceConn2.ws.send(JSON.stringify(opV2));
+    await aliceConn2.nextMessage((m) => m.relay_cmd === 'ack');
+
+    // Simulate stale offline client from epoch 0 with high from_offset=5 reconnecting
+    const staleToken = signJwt({ sub: 'u4', name: 'Dave', room_code: 'room-a', permission: 'editor', exp: now + 300 });
+    const daveConn = await connectClient(port2, staleToken);
+    daveConn.ws.send(JSON.stringify({ relay_cmd: 'sync', from_offset: 5, epoch: 0 }));
+    const daveSync = await daveConn.nextMessage((m) => m.relay_cmd === 'sync_batch');
+    assert.strictEqual(daveSync.epoch, 1);
+    assert.strictEqual(daveSync.base_snapshot, 'v2');
+    assert.strictEqual(daveSync.packets.length, 1);
+
+    const daveCrdt = new CRDTEngine('Dave', 4);
+    daveCrdt.loadBaseSnapshot(daveSync.base_snapshot);
+    daveSync.packets.forEach((raw) => daveCrdt.applyRemoteOp(JSON.parse(raw)));
+    assert.strictEqual(daveCrdt.getText(), 'v2!');
+
+    aliceConn2.ws.close();
     charlieConn.ws.close();
+    daveConn.ws.close();
+
+    // Verify epoch=1 persisted across restart
+    await relay.stop();
+    relay = createRelayServer({
+      port: 0,
+      host: '127.0.0.1',
+      jwtSecret: SECRET,
+      stateDir: tempStateDir,
+      persistDebounceMs: 0,
+      silent: true,
+    });
+    const srv3 = await relay.start();
+    const port3 = srv3.address().port;
+    const eveConn = await connectClient(port3, staleToken);
+    eveConn.ws.send(JSON.stringify({ relay_cmd: 'sync', from_offset: 0 }));
+    const eveSync = await eveConn.nextMessage((m) => m.relay_cmd === 'sync_batch');
+    assert.strictEqual(eveSync.epoch, 1);
+    assert.strictEqual(eveSync.base_snapshot, 'v2');
+    assert.strictEqual(eveSync.packets.length, 1);
+    eveConn.ws.close();
+
     console.log('[OK] All WebSocket Relay integration tests passed!');
   } finally {
     await relay.stop();
