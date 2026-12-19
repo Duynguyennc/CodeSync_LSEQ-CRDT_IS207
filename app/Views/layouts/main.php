@@ -104,7 +104,7 @@
         <strong class="text-light">CodeSync</strong> — Nền tảng Soạn thảo Mã nguồn Cộng tác Thời gian thực (LSEQ CRDT + PHP MVC + MySQL 3NF)
       </div>
       <div>
-        Đồ án IS207 &amp; NT533 — UIT (Nguyễn Đức Duy • Đinh Nguyễn Tường Duy)
+        Đồ án Phát triển ứng dụng Web (IS207.R12) — UIT (Nguyễn Đức Duy • Đinh Nguyễn Tường Duy)
       </div>
     </div>
   </footer>

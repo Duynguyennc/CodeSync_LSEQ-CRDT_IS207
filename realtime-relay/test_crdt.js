@@ -113,4 +113,134 @@ const { CRDTEngine, LSEQAllocator, comparePos, computeDiff } = require('../publi
   assert.ok(maxDepth < 50, `Expected bounded depth under LSEQ-hash, got ${maxDepth}`);
 }
 
+// 5. Burst-scoped sub-tree allocation prevents character interleaving on concurrent offline typing
+{
+  for (let round = 0; round < 30; round++) {
+    const alice = new CRDTEngine(`Alice_${round}`, 4);
+    const bob = new CRDTEngine(`Bob_${round}`, 4);
+
+    // Seed shared prefix "hello huy"
+    const seedOps = [];
+    const baseText = 'hello huy';
+    for (let i = 0; i < baseText.length; i++) {
+      const op = alice.localInsert(baseText[i], i);
+      seedOps.push(op);
+      bob.applyRemoteOp(op);
+    }
+    assert.strictEqual(alice.getText(), baseText);
+    assert.strictEqual(bob.getText(), baseText);
+
+    // Offline concurrent bursts at the exact same position (index 9)
+    const aliceSuffix = ' hieu nha';
+    const bobSuffix = ' duc nha';
+    const aliceOps = [];
+    const bobOps = [];
+
+    for (let i = 0; i < aliceSuffix.length; i++) {
+      const op = alice.localInsert(aliceSuffix[i], baseText.length + i);
+      assert.ok(op.atom.pos.length <= 64, 'pos length must fit relay validator');
+      aliceOps.push(op);
+    }
+    for (let i = 0; i < bobSuffix.length; i++) {
+      const op = bob.localInsert(bobSuffix[i], baseText.length + i);
+      assert.ok(op.atom.pos.length <= 64, 'pos length must fit relay validator');
+      bobOps.push(op);
+    }
+
+    // Reconnect and exchange operations
+    bobOps.forEach((op) => alice.applyRemoteOp(op));
+    aliceOps.forEach((op) => bob.applyRemoteOp(op));
+
+    assert.strictEqual(alice.getText(), bob.getText(), 'Both clients must converge');
+    const finalText = alice.getText();
+    const expectedA = 'hello huy hieu nha duc nha';
+    const expectedB = 'hello huy duc nha hieu nha';
+    assert.ok(
+      finalText === expectedA || finalText === expectedB,
+      `Round ${round}: expected non-interleaved phrase, got "${finalText}"`
+    );
+  }
+}
+
+// 6. Concurrent mid-line edit/replace + offline append regression
+{
+  for (let round = 0; round < 50; round++) {
+    // Subcase A: Online Client B inserts "hoang " before "huy" and appends " nenha",
+    // while Offline Client A appends " hieu nhe ae" at the end of "hello huy".
+    const a1 = new CRDTEngine(`ClientA_${round}`, 4);
+    const b1 = new CRDTEngine(`ClientB_${round}`, 4);
+    const base = 'hello huy';
+    for (let i = 0; i < base.length; i++) {
+      const op = a1.localInsert(base[i], i);
+      b1.applyRemoteOp(op);
+    }
+
+    const offlineOps1 = [];
+    for (const ch of ' hieu nhe ae') {
+      const op = a1.localInsert(ch, a1.getText().length);
+      assert.ok(op.atom.pos.length <= 64, 'pos length must fit relay validator');
+      offlineOps1.push(op);
+    }
+
+    const onlineOps1 = [];
+    const insPrefix = 'hoang ';
+    for (let i = 0; i < insPrefix.length; i++) {
+      const op = b1.localInsert(insPrefix[i], 6 + i);
+      assert.ok(op.atom.pos.length <= 64, 'pos length must fit relay validator');
+      onlineOps1.push(op);
+    }
+    for (const ch of ' nenha') {
+      const op = b1.localInsert(ch, b1.getText().length);
+      assert.ok(op.atom.pos.length <= 64, 'pos length must fit relay validator');
+      onlineOps1.push(op);
+    }
+
+    onlineOps1.forEach((op) => a1.applyRemoteOp(op));
+    offlineOps1.forEach((op) => b1.applyRemoteOp(op));
+    assert.strictEqual(a1.getText(), b1.getText());
+    const text1 = a1.getText();
+    assert.ok(
+      text1 === 'hello hoang huy hieu nhe ae nenha' ||
+        text1 === 'hello hoang huy nenha hieu nhe ae',
+      `Subcase A Round ${round}: unexpected "${text1}"`
+    );
+
+    // Subcase B: Online Client B deletes "uy" and types "oang huy nenha",
+    // while Offline Client A appends " hieu nhe ae".
+    const a2 = new CRDTEngine(`ClientA2_${round}`, 4);
+    const b2 = new CRDTEngine(`ClientB2_${round}`, 4);
+    for (let i = 0; i < base.length; i++) {
+      const op = a2.localInsert(base[i], i);
+      b2.applyRemoteOp(op);
+    }
+
+    const offlineOps2 = [];
+    for (const ch of ' hieu nhe ae') {
+      const op = a2.localInsert(ch, a2.getText().length);
+      assert.ok(op.atom.pos.length <= 64, 'pos length must fit relay validator');
+      offlineOps2.push(op);
+    }
+
+    const onlineOps2 = [];
+    onlineOps2.push(b2.localDelete(7));
+    onlineOps2.push(b2.localDelete(7));
+    const retype = 'oang huy nenha';
+    for (let i = 0; i < retype.length; i++) {
+      const op = b2.localInsert(retype[i], 7 + i);
+      assert.ok(op.atom.pos.length <= 64, 'pos length must fit relay validator');
+      onlineOps2.push(op);
+    }
+
+    onlineOps2.forEach((op) => a2.applyRemoteOp(op));
+    offlineOps2.forEach((op) => b2.applyRemoteOp(op));
+    assert.strictEqual(a2.getText(), b2.getText());
+    const text2 = a2.getText();
+    assert.ok(
+      text2 === 'hello hoang huy nenha hieu nhe ae' ||
+        text2 === 'hello h hieu nhe aeoang huy nenha',
+      `Subcase B Round ${round}: unexpected "${text2}"`
+    );
+  }
+}
+
 console.log('[OK] All JS CRDT LSEQ unit tests passed!');

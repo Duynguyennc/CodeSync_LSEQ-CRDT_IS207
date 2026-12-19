@@ -149,7 +149,7 @@ INSERT INTO `languages` (`id`, `name`, `slug`, `codemirror_mode`, `file_ext`, `b
   (6, 'HTML/CSS', 'html', 'htmlmixed', '.html', '#e34c26');
 
 INSERT INTO `rooms` (`id`, `room_code`, `title`, `description`, `language_id`, `owner_id`, `visibility`, `status`, `created_at`, `updated_at`) VALUES
-  (1, 'lseq-crdt-01', 'Sequence CRDT LSEQ Core (Python)', 'Minh họa thuật toán cấp phát tọa độ Boundary+ và Tombstone trong đồ án Hệ tính toán phân bố NT533.', 1, 2, 'public', 'active', DATE_SUB(NOW(), INTERVAL 6 DAY), NOW()),
+  (1, 'lseq-crdt-01', 'Sequence CRDT LSEQ Core (Python)', 'Minh họa thuật toán cấp phát tọa độ Boundary+ và Tombstone trong đồ án Phát triển ứng dụng Web (IS207.R12).', 1, 2, 'public', 'active', DATE_SUB(NOW(), INTERVAL 6 DAY), NOW()),
   (2, 'php-auth-02', 'Xác thực Session & Cookie An toàn (PHP)', 'Mẫu cấu hình session_set_cookie_params với HttpOnly, Secure, SameSite=Lax cho IS207.', 3, 2, 'public', 'active', DATE_SUB(NOW(), INTERVAL 5 DAY), NOW()),
   (3, 'js-ws-03', 'Client WebSocket & CRDT Diff Engine', 'Xử lý gói tin insert/delete thời gian thực và bảo toàn vị trí con trỏ trên trình duyệt.', 2, 3, 'public', 'active', DATE_SUB(NOW(), INTERVAL 4 DAY), NOW()),
   (4, 'sql-3nf-04', 'Truy vấn Thống kê CSDL Chuẩn 3NF', 'Các câu lệnh SQL thống kê số phòng theo ngày, phân bổ ngôn ngữ và lượt Snapshot.', 5, 3, 'public', 'active', DATE_SUB(NOW(), INTERVAL 2 DAY), NOW()),

@@ -85,7 +85,7 @@ HTML;
         </div>
       </div>
 
-      <!-- CRDT Distributed Systems Inspector (Collapsed by default) -->
+      <!-- CRDT Real-time Sync Inspector (Collapsed by default) -->
       <div class="card shadow-sm mt-3">
         <div class="card-header bg-white d-flex justify-content-between align-items-center py-2">
           <span class="fw-semibold small">

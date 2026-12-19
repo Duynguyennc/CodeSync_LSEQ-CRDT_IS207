@@ -1,4 +1,4 @@
-# Script khoi dong nhanh moi truong Dev cho CodeSync (IS207 + NT533)
+# Script khoi dong nhanh moi truong Dev cho CodeSync (IS207.R12 - Phat trien ung dung Web)
 # Tu dong do PHP (PATH / XAMPP / WAMP / Laragon) va cai dat thu vien Node.js neu thieu.
 $ErrorActionPreference = "Stop"
 

@@ -1,6 +1,6 @@
 # CodeSync — Nền tảng Quản lý & Cộng tác Mã nguồn Thời gian thực
 
-Đồ án thực hành cuối kỳ môn **Phát triển ứng dụng Web (IS207.R12)** — Khoa Hệ thống Thông tin, Trường Đại học Công nghệ Thông tin (ĐHQG-HCM), kết hợp thuật toán phân tán **Sequence CRDT (LSEQ)** từ môn **Hệ tính toán phân bố (NT533.R12)**.
+Đồ án thực hành cuối kỳ môn **Phát triển ứng dụng Web (IS207.R12)** — Khoa Hệ thống Thông tin, Trường Đại học Công nghệ Thông tin (ĐHQG-HCM).
 
 - **Sinh viên thực hiện:** Nguyễn Đức Duy (24520386) & Đinh Nguyễn Tường Duy (24520366)
 - **Giảng viên hướng dẫn:** ThS. Vũ Minh Sang
@@ -14,7 +14,7 @@
    - CSDL 7 bảng chuẩn **3NF** (`roles`, `users`, `languages`, `rooms`, `room_members`, `snapshots`, `invitations`).
    - Đầy đủ 7 nhóm tính năng IS207: Hiển thị có phân trang, CRUD theo phân quyền (Guest / User / Admin), Tìm kiếm AJAX (jQuery cho Explore, Dashboard, Admin Users/Rooms, Autocomplete email), Thống kê (Chart.js), In ấn (`@media print`), Gửi email (Mailer SMTP STARTTLS thuần PHP socket & Mail Outbox), Triển khai Server.
 2. **Real-time Collaboration Layer (Browser LSEQ CRDT + Node.js WebSocket Relay):**
-   - Lõi thuật toán LSEQ CRDT (`public/assets/js/crdt_lseq.js`) chạy trực tiếp trên trình duyệt, cấp phát tọa độ bất biến và xử lý Tombstone không xung đột.
+   - Lõi thuật toán LSEQ-hash CRDT (`public/assets/js/crdt_lseq.js`) chạy trực tiếp trên trình duyệt, cấp phát tọa độ bất biến, xử lý Tombstone không xung đột và tích hợp cơ chế phân làn nhánh con 2 tầng (**Burst-Scoped Sub-tree Allocation**) chống đan xen ký tự khi nhiều người gõ đồng thời tại cùng một vị trí.
    - Editor (`public/assets/js/editor_app.js`) hỗ trợ vá CodeMirror tăng dần (bảo toàn Undo/Redo & vùng chọn), **con trỏ từ xa theo màu sắc thành viên**, tự động làm mới **Stateless JWT (HS256)** qua `/api/rooms/{code}/ws-token`, tải xuống tệp mã nguồn, xóa & so sánh Diff từng dòng giữa các Snapshot.
    - WebSocket Relay (`realtime-relay/server.js`) xác thực JWT HS256, kiểm tra schema gói tin CRDT, lưu trạng thái phòng tạm ra đĩa (`storage/relay_state/`) chống mất dữ liệu khi khởi động lại, và thu hồi RAM phòng nhàn rỗi.
 
@@ -39,8 +39,18 @@ C:\wamp64\bin\php\php8.3.28\php.exe database/setup_db.php
 ```
 *(Hoặc mở phpMyAdmin và import trực tiếp file `database/schema.sql`).*
 
-### Bước 2: Khởi động hệ thống (Tự động dò PHP & cài Node packages)
-Mở PowerShell tại thư mục gốc của repo (`CodeSync-IS207_Web-Application-Development`) và chạy:
+### Bước 2: Khởi động hệ thống
+
+#### Cách 1 (Khuyên dùng): Giao diện Desktop Control Panel (`START_SERVER_GUI.bat`)
+Nhấp đúp vào **`START_SERVER_GUI.bat`** tại thư mục gốc (sử dụng `ServerControl.py`, 100% thư viện chuẩn Python — không cần cài thêm package). Giao diện hỗ trợ:
+- **Bật / Tắt 1 chạm** cả PHP Web Server (`:8000`) và Node.js WebSocket Relay (`:8765`), theo dõi trạng thái MySQL (`:3306`) và xem log trực tiếp.
+- **Chế độ Internet khác mạng (Wi-Fi + 4G/5G)** tích hợp sẵn **Unified Reverse Proxy** nội bộ và 2 lựa chọn Tunnel HTTPS/WSS:
+  - **Pinggy (mặc định — `60p • Port 443`):** kết nối nhanh qua cổng `443`, không cần đăng ký tài khoản.
+  - **Serveo (`SSH Key • Không giới hạn`):** hỗ trợ tự copy SSH key và đặt **subdomain tùy chọn**.
+- Nút **Copy Link Web (HTTPS)**, **Copy Link LAN/Wi-Fi**, **Đổi link**, **Mở Web**, và **Chạy Test**.
+
+#### Cách 2: Khởi động bằng PowerShell CLI (`start_dev.ps1`)
+Mở PowerShell tại thư mục gốc của repo và chạy:
 ```powershell
 powershell -ExecutionPolicy Bypass -File start_dev.ps1
 ```
@@ -120,6 +130,10 @@ docker compose up -d --build
   - Hiển thị **con trỏ & vùng chọn từ xa** theo màu sắc riêng của từng thành viên (`cursor`, `cursor_leave`, `presence`).
   - Nút **Tải xuống mã nguồn** theo phần mở rộng ngôn ngữ, nút **Xóa Snapshot**, và modal **So sánh Diff từng dòng** (LCS) giữa Snapshot với Editor hoặc Snapshot khác.
   - WebSocket Relay (`realtime-relay/server.js`) lưu trạng thái phòng tạm ra đĩa (`storage/relay_state/`) theo kiểu atomic debounce để khôi phục khi khởi động lại, dọn RAM phòng nhàn rỗi (`ROOM_IDLE_TTL_MS`), và kiểm tra schema gói tin CRDT (`isValidCrdtPacket`).
+- **Công cụ điều khiển, Tối ưu tài nguyên & Nâng cấp Real-time:**
+  - Giao diện Desktop **`ServerControl.py` / `START_SERVER_GUI.bat`**: Bật/Tắt PHP & Relay bằng 1 cú click, chia sẻ link LAN/Wi-Fi và tích hợp **Reverse Proxy + Internet Tunnel (Pinggy 60p Port 443 / Serveo SSH Key + Subdomain tùy chọn)** hỗ trợ cộng tác đa mạng.
+  - Nâng cấp lõi LSEQ-hash CRDT (`public/assets/js/crdt_lseq.js` + bộ kiểm thử `realtime-relay/test_crdt.js`) với **Burst-Scoped Sub-tree Allocation 2 tầng** chống đan xen ký tự khi nhiều thành viên gõ đồng thời.
+  - Tự động gắn tham số **cache-busting `?v=mtime`** trong helper `asset()` (`app/Core/Helpers.php`) đảm bảo trình duyệt luôn tải phiên bản JS/CSS mới nhất.
 - **Kiểm thử & Triển khai:**
   - Unit & integration test Node.js (`npm test` trong `realtime-relay/`: `test_crdt.js` + `test_relay.js`).
   - PHP core smoke test (`tests/php_smoke_test.php`).
