@@ -33,6 +33,42 @@ class RoomController extends Controller
         $languageId = (int)($_POST['language_id'] ?? 1);
         $visibility = ($_POST['visibility'] ?? 'private') === 'public' ? 'public' : 'private';
 
+        $importedContent = null;
+        $importedFileName = null;
+        if (isset($_FILES['source_file']) && is_array($_FILES['source_file']) && ($_FILES['source_file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            $upload = $_FILES['source_file'];
+            if (($upload['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK) {
+                $this->flash('danger', 'Không thể tải file lên. Vui lòng thử lại.');
+                $this->redirect('dashboard');
+            }
+            $maxBytes = 512 * 1024;
+            if ((int)($upload['size'] ?? 0) > $maxBytes) {
+                $this->flash('danger', 'File quá lớn (tối đa 512 KB).');
+                $this->redirect('dashboard');
+            }
+            $rawContent = @file_get_contents((string)($upload['tmp_name'] ?? ''));
+            if ($rawContent === false) {
+                $this->flash('danger', 'Không đọc được nội dung file đã tải lên.');
+                $this->redirect('dashboard');
+            }
+            if (str_contains($rawContent, "\0")) {
+                $this->flash('danger', 'Không hỗ trợ file nhị phân. Vui lòng chọn file mã nguồn văn bản (UTF-8).');
+                $this->redirect('dashboard');
+            }
+            if (!mb_check_encoding($rawContent, 'UTF-8')) {
+                $this->flash('danger', 'File phải sử dụng bảng mã UTF-8 hợp lệ.');
+                $this->redirect('dashboard');
+            }
+            if (str_starts_with($rawContent, "\xEF\xBB\xBF")) {
+                $rawContent = substr($rawContent, 3);
+            }
+            $importedContent = str_replace(["\r\n", "\r"], "\n", $rawContent);
+            $importedFileName = basename((string)($upload['name'] ?? 'imported_file'));
+            if ($title === '') {
+                $title = $importedFileName;
+            }
+        }
+
         if ($title === '') {
             $this->flash('danger', 'Tên phòng không được để trống.');
             $this->redirect('dashboard');
@@ -54,8 +90,13 @@ class RoomController extends Controller
         $roomId = $roomModel->create($roomCode, $title, $description, $languageId, $userId, $visibility);
         $rmModel->upsert($roomId, $userId, 'owner');
 
-        $starterCode = $this->defaultStarterCode($lang['slug'] ?? 'python', $title);
-        $snapModel->create($roomId, $userId, 'v1.0 - Khởi tạo phòng', $starterCode);
+        if ($importedContent !== null) {
+            $snapshotLabel = 'v1.0 - Import: ' . mb_substr($importedFileName, 0, 80, 'UTF-8');
+            $snapModel->create($roomId, $userId, $snapshotLabel, $importedContent);
+        } else {
+            $starterCode = $this->defaultStarterCode($lang['slug'] ?? 'python', $title);
+            $snapModel->create($roomId, $userId, 'v1.0 - Khởi tạo phòng', $starterCode);
+        }
 
         $this->flash('success', "Đã tạo phòng '{$title}' (Mã: {$roomCode}).");
         $this->redirect('rooms/' . $roomCode);

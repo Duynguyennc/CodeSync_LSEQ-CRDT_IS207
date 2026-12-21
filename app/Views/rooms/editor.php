@@ -51,6 +51,18 @@ HTML;
           <i class="bi bi-link-45deg me-1"></i>Copy Link
         </button>
 
+        <?php if ($canEdit): ?>
+          <button type="button" id="importCodeBtn" class="btn btn-outline-primary btn-sm" title="Import 1 file code từ máy (tối đa 512 KB)">
+            <i class="bi bi-upload me-1"></i>Import file
+          </button>
+          <input
+            type="file"
+            id="importCodeFileInput"
+            class="d-none"
+            accept=".py,.js,.mjs,.cjs,.ts,.jsx,.tsx,.php,.cpp,.cc,.cxx,.c,.h,.hpp,.sql,.html,.htm,.css,.json,.xml,.md,.txt"
+          />
+        <?php endif; ?>
+
         <button type="button" id="downloadCodeBtn" class="btn btn-outline-success btn-sm" title="Tải xuống mã nguồn hiện tại">
           <i class="bi bi-download me-1"></i>Tải file
         </button>
@@ -72,7 +84,7 @@ HTML;
   <div class="row g-3">
     <!-- Code Editor Column -->
     <div class="col-lg-8">
-      <div class="card shadow-sm border-0">
+      <div id="editorCard" class="card shadow-sm border-0">
         <div class="card-header bg-dark text-light d-flex justify-content-between align-items-center py-2">
           <div class="small code-font">
             <i class="bi bi-file-earmark-code text-info me-1"></i>

@@ -171,3 +171,10 @@ main {
   background-color: #ffffff;
   color: #334155;
 }
+
+/* Drag-and-Drop Single File Import highlight */
+#editorCard.editor-drop-active {
+  outline: 3px dashed #38bdf8;
+  outline-offset: -3px;
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.2);
+}

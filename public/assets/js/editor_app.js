@@ -644,6 +644,126 @@
     });
   }
 
+  // Import single source code file (toolbar button + drag-and-drop)
+  const MAX_IMPORT_BYTES = 512 * 1024;
+  const importCodeBtn = document.getElementById('importCodeBtn');
+  const importCodeFileInput = document.getElementById('importCodeFileInput');
+  const editorCardEl = document.getElementById('editorCard');
+
+  async function handleImportSingleFile(file) {
+    if (!cfg.canEdit || !file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      showToast('File quá lớn (tối đa 512 KB). Vui lòng chọn file mã nguồn nhỏ hơn.', 'danger');
+      return;
+    }
+
+    let normalized;
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      for (let i = 0; i < bytes.length; i++) {
+        if (bytes[i] === 0) {
+          showToast('Không hỗ trợ file nhị phân. Vui lòng chọn file mã nguồn văn bản (UTF-8).', 'danger');
+          return;
+        }
+      }
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      normalized = decoder.decode(bytes);
+    } catch (_) {
+      showToast('File phải sử dụng bảng mã UTF-8 hợp lệ.', 'danger');
+      return;
+    }
+
+    if (normalized.charCodeAt(0) === 0xFEFF) {
+      normalized = normalized.slice(1);
+    }
+    normalized = normalized.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+    const ok = window.confirm(
+      `Import file "${file.name}" (${normalized.length} ký tự) sẽ thay thế toàn bộ mã nguồn hiện tại cho cả phòng và tự lưu Snapshot mới. Tiếp tục?`
+    );
+    if (!ok) return;
+
+    if (ws && ws.readyState === WebSocket.OPEN && !isOfflineMode) {
+      ws.send(JSON.stringify({ relay_cmd: 'reset_snapshot', text: normalized }));
+    } else {
+      pendingOutgoing = [];
+      clearAllRemoteCursors();
+      engine.loadBaseSnapshot(normalized);
+      setEditorTextPreservingCursor(engine.getText(), null);
+      renderInspector();
+      updateConnectionUI();
+    }
+
+    try {
+      const resp = await fetch(`${cfg.apiBase}/rooms/${encodeURIComponent(cfg.roomCode)}/snapshots`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': cfg.csrfToken,
+        },
+        body: JSON.stringify({
+          version_label: `Import: ${file.name.slice(0, 80)}`,
+          content: normalized,
+        }),
+      });
+      const data = await resp.json();
+      if (data.ok) {
+        showToast(`Đã import "${file.name}" và lưu Snapshot thành công!`, 'success');
+        refreshSnapshotsList();
+      } else {
+        showToast(`Đã nạp "${file.name}" vào Editor nhưng chưa lưu được Snapshot: ${data.message || ''}`, 'warning');
+      }
+    } catch (_) {
+      showToast(`Đã nạp "${file.name}" vào Editor nhưng gặp lỗi khi lưu Snapshot xuống MySQL.`, 'warning');
+    }
+  }
+
+  if (importCodeBtn && importCodeFileInput) {
+    importCodeBtn.addEventListener('click', () => {
+      importCodeFileInput.click();
+    });
+    importCodeFileInput.addEventListener('change', async () => {
+      const file = importCodeFileInput.files && importCodeFileInput.files[0];
+      importCodeFileInput.value = '';
+      if (file) {
+        await handleImportSingleFile(file);
+      }
+    });
+  }
+
+  if (cfg.canEdit && editorCardEl) {
+    let dragDepth = 0;
+    editorCardEl.addEventListener('dragenter', (ev) => {
+      ev.preventDefault();
+      dragDepth += 1;
+      editorCardEl.classList.add('editor-drop-active');
+    });
+    editorCardEl.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+    });
+    editorCardEl.addEventListener('dragleave', (ev) => {
+      ev.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        editorCardEl.classList.remove('editor-drop-active');
+      }
+    });
+    editorCardEl.addEventListener('drop', async (ev) => {
+      ev.preventDefault();
+      dragDepth = 0;
+      editorCardEl.classList.remove('editor-drop-active');
+      const files = ev.dataTransfer && ev.dataTransfer.files;
+      if (!files || !files.length) return;
+      if (files.length > 1) {
+        showToast('Chỉ hỗ trợ import 1 file code mỗi lần kéo thả.', 'warning');
+        return;
+      }
+      await handleImportSingleFile(files[0]);
+    });
+  }
+
   // Save snapshot via AJAX
   if (saveSnapshotBtn) {
     saveSnapshotBtn.addEventListener('click', async () => {

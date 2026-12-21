@@ -126,7 +126,7 @@
 <!-- Modal Create Room -->
 <div class="modal fade" id="createRoomModal" tabindex="-1">
   <div class="modal-dialog">
-    <form class="modal-content" method="POST" action="<?= e(url('rooms/create')) ?>">
+    <form class="modal-content" method="POST" action="<?= e(url('rooms/create')) ?>" enctype="multipart/form-data">
       <input type="hidden" name="_csrf" value="<?= e(Auth::csrfToken()) ?>" />
       <div class="modal-header">
         <h5 class="modal-title fw-bold">Tạo phòng cộng tác mới</h5>
@@ -134,14 +134,25 @@
       </div>
       <div class="modal-body">
         <div class="mb-3">
-          <label class="form-label fw-semibold">Tên phòng / Tên file dự án</label>
-          <input type="text" name="title" class="form-control" required placeholder="Ví dụ: Thực hành PHP MVC Tuần 10" />
+          <label class="form-label fw-semibold" for="createRoomFileInput">Import file code có sẵn <span class="text-muted fw-normal">(tùy chọn)</span></label>
+          <input
+            type="file"
+            id="createRoomFileInput"
+            name="source_file"
+            class="form-control form-control-sm"
+            accept=".py,.js,.mjs,.cjs,.ts,.jsx,.tsx,.php,.cpp,.cc,.cxx,.c,.h,.hpp,.sql,.html,.htm,.css,.json,.xml,.md,.txt"
+          />
+          <div class="form-text">Tối đa 512 KB (UTF-8). Hệ thống tự điền tên phòng và chọn ngôn ngữ theo đuôi file.</div>
         </div>
         <div class="mb-3">
-          <label class="form-label fw-semibold">Ngôn ngữ lập trình</label>
-          <select name="language_id" class="form-select">
+          <label class="form-label fw-semibold" for="createRoomTitleInput">Tên phòng / Tên file dự án</label>
+          <input type="text" id="createRoomTitleInput" name="title" class="form-control" required placeholder="Ví dụ: Thực hành PHP MVC Tuần 10" />
+        </div>
+        <div class="mb-3">
+          <label class="form-label fw-semibold" for="createRoomLangSelect">Ngôn ngữ lập trình</label>
+          <select id="createRoomLangSelect" name="language_id" class="form-select">
             <?php foreach ($languages as $lang): ?>
-              <option value="<?= (int)$lang['id'] ?>"><?= e($lang['name']) ?> (<?= e($lang['file_ext']) ?>)</option>
+              <option value="<?= (int)$lang['id'] ?>" data-ext="<?= e(strtolower($lang['file_ext'])) ?>"><?= e($lang['name']) ?> (<?= e($lang['file_ext']) ?>)</option>
             <?php endforeach; ?>
           </select>
         </div>
@@ -238,6 +249,56 @@ $(function () {
     $(this).addClass('active');
     currentScope = $(this).data('scope');
     fetchRooms();
+  });
+
+  // Auto-fill title & detect language when importing a single source file in Create Room modal
+  var autoFilledTitle = '';
+  var extAliasMap = {
+    '.htm': '.html',
+    '.css': '.html',
+    '.c': '.cpp',
+    '.cc': '.cpp',
+    '.cxx': '.cpp',
+    '.h': '.cpp',
+    '.hpp': '.cpp',
+    '.ts': '.js',
+    '.mjs': '.js',
+    '.cjs': '.js',
+    '.jsx': '.js',
+    '.tsx': '.js'
+  };
+  $('#createRoomFileInput').on('change', function () {
+    var file = this.files && this.files[0];
+    if (!file) return;
+    if (file.size > 512 * 1024) {
+      alert('File quá lớn (tối đa 512 KB). Vui lòng chọn file mã nguồn nhỏ hơn.');
+      this.value = '';
+      return;
+    }
+
+    var \$title = $('#createRoomTitleInput');
+    var currentTitle = \$title.val().trim();
+    if (!currentTitle || currentTitle === autoFilledTitle) {
+      \$title.val(file.name);
+      autoFilledTitle = file.name;
+    }
+
+    var dotIdx = file.name.lastIndexOf('.');
+    if (dotIdx !== -1) {
+      var ext = file.name.slice(dotIdx).toLowerCase();
+      var mappedExt = extAliasMap[ext] || ext;
+      var matchedVal = '';
+      $('#createRoomLangSelect option').each(function () {
+        var optExt = String($(this).data('ext') || '').toLowerCase();
+        if (optExt === ext || optExt === mappedExt) {
+          matchedVal = $(this).val();
+          return false;
+        }
+      });
+      if (matchedVal) {
+        $('#createRoomLangSelect').val(matchedVal);
+      }
+    }
   });
 });
 </script>
