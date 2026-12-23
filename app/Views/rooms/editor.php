@@ -3,13 +3,22 @@ $canEdit = in_array($permission, ['owner', 'editor'], true);
 $isOwnerFlag = !empty($isOwner);
 $isArchivedFlag = !empty($isArchived);
 $currentUserId = Auth::id() ?? 0;
+$activeFileId = (int)($activeFile['id'] ?? 0);
+$activeFileName = (string)($activeFile['name'] ?? ('main' . $room['file_ext']));
+$activeFilePathStr = (string)($activeFilePath ?? $activeFileName);
+$activeFileExt = (string)($activeFile['file_ext'] ?? $room['file_ext']);
+$activeLangSlug = (string)($activeFile['language_slug'] ?? $room['language_slug']);
+$activeCmMode = (string)($activeFile['codemirror_mode'] ?? $room['codemirror_mode']);
+$activeLangName = (string)($activeFile['language_name'] ?? $room['language_name']);
+$activeBadgeColor = (string)($activeFile['badge_color'] ?? $room['badge_color']);
+
 $extraHeadHtml = <<<HTML
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.min.css" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/theme/material-darker.min.css" />
 HTML;
 ?>
 
-<div class="container-fluid px-3 px-lg-4 py-3">
+<div class="container-fluid px-2 px-lg-3 py-3">
   <div id="editorToastArea"></div>
   <?php if ($isArchivedFlag): ?>
     <div class="alert alert-warning py-2 px-3 small mb-3">
@@ -21,7 +30,7 @@ HTML;
   <div class="card shadow-sm mb-3">
     <div class="card-body py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
       <div class="d-flex flex-wrap align-items-center gap-2">
-        <span class="badge" style="background-color: <?= e($room['badge_color']) ?>;"><?= e($room['language_name']) ?></span>
+        <span id="activeLangBadge" class="badge" style="background-color: <?= e($activeBadgeColor) ?>;"><?= e($activeLangName) ?></span>
         <h5 class="mb-0 fw-bold"><?= e($room['title']) ?></h5>
         <code class="bg-light border rounded px-2 py-1 small"><?= e($room['room_code']) ?></code>
         <span class="badge text-bg-<?= $canEdit ? 'primary' : 'secondary' ?>">
@@ -31,10 +40,15 @@ HTML;
           <span class="badge text-bg-dark">Archived</span>
         <?php endif; ?>
         <span id="wsStatusBadge" class="badge bg-secondary">Đang kết nối...</span>
+        <span id="saveStateBadge" class="badge bg-light text-secondary border d-none">Đã lưu</span>
         <span id="pendingOpsBadge" class="badge bg-warning text-dark d-none" title="Số gói tin chờ đồng bộ">0</span>
       </div>
 
       <div class="d-flex flex-wrap align-items-center gap-2">
+        <button type="button" id="runCodeBtn" class="btn btn-success btn-sm fw-semibold" title="Chạy / Biên dịch file đang mở">
+          <i class="bi bi-play-fill me-1"></i>Run Code
+        </button>
+
         <select id="networkDelaySelect" class="form-select form-select-sm w-auto" title="Giả lập độ trễ mạng phân tán">
           <option value="0">Độ trễ: 0 ms</option>
           <option value="500">Trễ giả lập: 500 ms</option>
@@ -43,15 +57,8 @@ HTML;
 
         <?php if ($canEdit): ?>
           <button type="button" id="toggleOfflineBtn" class="btn btn-outline-warning btn-sm">
-            <i class="bi bi-wifi-off me-1"></i>Giả lập Ngắt mạng
+            <i class="bi bi-wifi-off me-1"></i>Ngắt mạng
           </button>
-        <?php endif; ?>
-
-        <button type="button" id="copyRoomLinkBtn" class="btn btn-outline-secondary btn-sm">
-          <i class="bi bi-link-45deg me-1"></i>Copy Link
-        </button>
-
-        <?php if ($canEdit): ?>
           <button type="button" id="importCodeBtn" class="btn btn-outline-primary btn-sm" title="Import 1 file code từ máy (tối đa 512 KB)">
             <i class="bi bi-upload me-1"></i>Import file
           </button>
@@ -61,44 +68,133 @@ HTML;
             class="d-none"
             accept=".py,.js,.mjs,.cjs,.ts,.jsx,.tsx,.php,.cpp,.cc,.cxx,.c,.h,.hpp,.sql,.html,.htm,.css,.json,.xml,.md,.txt"
           />
+          <input
+            type="file"
+            id="importFolderInput"
+            class="d-none"
+            webkitdirectory
+            multiple
+          />
         <?php endif; ?>
 
-        <button type="button" id="downloadCodeBtn" class="btn btn-outline-success btn-sm" title="Tải xuống mã nguồn hiện tại">
-          <i class="bi bi-download me-1"></i>Tải file
+        <div class="btn-group btn-group-sm" role="group" aria-label="Điều chỉnh bố cục IDE">
+          <button type="button" id="toggleLeftPaneBtn" class="btn btn-outline-secondary" title="Ẩn/Hiện Explorer">
+            <i class="bi bi-layout-sidebar"></i>
+          </button>
+          <button type="button" id="toggleRightPaneBtn" class="btn btn-outline-secondary" title="Ẩn/Hiện Snapshots &amp; Thành viên">
+            <i class="bi bi-layout-sidebar-reverse"></i>
+          </button>
+          <button type="button" id="resetLayoutBtn" class="btn btn-outline-secondary" title="Đặt lại kích thước bố cục mặc định">
+            <i class="bi bi-layout-three-columns"></i>
+          </button>
+        </div>
+
+        <button type="button" id="copyRoomLinkBtn" class="btn btn-outline-secondary btn-sm">
+          <i class="bi bi-link-45deg"></i>
         </button>
 
-        <a href="<?= e(url('rooms/' . $room['room_code'] . '/print')) ?>" target="_blank" class="btn btn-outline-dark btn-sm">
-          <i class="bi bi-printer me-1"></i>In mã nguồn
+        <button type="button" id="downloadCodeBtn" class="btn btn-outline-success btn-sm" title="Tải xuống file đang mở">
+          <i class="bi bi-download"></i>
+        </button>
+
+        <a href="<?= e(url('rooms/' . $room['room_code'] . '/print')) ?>" target="_blank" class="btn btn-outline-dark btn-sm" title="In mã nguồn">
+          <i class="bi bi-printer"></i>
         </a>
 
         <?php if ($isOwnerFlag): ?>
           <a href="<?= e(url('rooms/' . $room['room_code'] . '/settings')) ?>" class="btn btn-dark btn-sm">
-            <i class="bi bi-gear me-1"></i>Cài đặt &amp; Mời
+            <i class="bi bi-gear me-1"></i>Cài đặt
           </a>
         <?php endif; ?>
       </div>
     </div>
   </div>
 
-  <!-- Main Workspace -->
-  <div class="row g-3">
-    <!-- Code Editor Column -->
-    <div class="col-lg-8">
-      <div id="editorCard" class="card shadow-sm border-0">
-        <div class="card-header bg-dark text-light d-flex justify-content-between align-items-center py-2">
-          <div class="small code-font">
-            <i class="bi bi-file-earmark-code text-info me-1"></i>
-            main<?= e($room['file_ext']) ?>
+  <!-- 3-Panel Resizable IDE Workspace -->
+  <div id="ideWorkspace" class="ide-workspace">
+    <!-- Left: VS Code-style Hierarchical Explorer Sidebar -->
+    <aside id="ideLeftPane" class="ide-pane ide-pane-left">
+      <div class="ide-explorer shadow-sm">
+        <div class="ide-explorer-header">
+          <span><i class="bi bi-folder2-open me-1 text-info"></i>Explorer</span>
+          <?php if ($canEdit): ?>
+            <div class="ide-explorer-actions btn-group btn-group-sm">
+              <button type="button" id="btnNewFile" class="btn btn-sm" title="Tạo file mới">
+                <i class="bi bi-file-earmark-plus"></i>
+              </button>
+              <button type="button" id="btnNewFolder" class="btn btn-sm" title="Tạo thư mục mới">
+                <i class="bi bi-folder-plus"></i>
+              </button>
+              <button type="button" id="btnImportFolder" class="btn btn-sm" title="Import cả thư mục từ máy (tối đa 60 file)">
+                <i class="bi bi-folder-symlink"></i>
+              </button>
+            </div>
+          <?php endif; ?>
+        </div>
+        <div id="ideTreeContainer" class="ide-tree-container"></div>
+        <?php if ($canEdit): ?>
+          <div class="px-2 py-1 border-top border-secondary-subtle text-secondary" style="font-size:11px;">
+            Đang chọn: <span id="selectedFolderLabel" class="text-info">/ (gốc)</span>
           </div>
-          <div id="onlineMembersList" class="d-flex flex-wrap align-items-center"></div>
+        <?php endif; ?>
+      </div>
+    </aside>
+
+    <div id="resizerLeft" class="ide-resizer ide-resizer-v" role="separator" aria-orientation="vertical" title="Kéo để chỉnh độ rộng Explorer (nhấp đúp để đặt lại)"></div>
+
+    <!-- Center: CodeMirror Editor + Output Console + CRDT Inspector -->
+    <section id="ideCenterPane" class="ide-pane ide-pane-center">
+      <div id="editorCard" class="card shadow-sm border-0">
+        <div class="card-header bg-dark text-light d-flex justify-content-between align-items-center py-2 gap-2">
+          <div class="small code-font text-truncate">
+            <i class="bi bi-file-earmark-code text-info me-1"></i>
+            <span id="activeFileBreadcrumb"><?= e($activeFilePathStr) ?></span>
+          </div>
+          <div id="onlineMembersList" class="d-flex flex-wrap align-items-center justify-content-end"></div>
         </div>
         <div class="card-body p-0">
-          <textarea id="codeEditorArea" class="form-control code-font" rows="20"><?= e($initialCode) ?></textarea>
+          <textarea id="codeEditorArea" class="form-control code-font" rows="18"><?= e($initialCode) ?></textarea>
+        </div>
+      </div>
+
+      <div id="resizerConsole" class="ide-resizer ide-resizer-h" role="separator" aria-orientation="horizontal" title="Kéo lên/xuống để chỉnh chiều cao Editor &amp; Console (nhấp đúp để đặt lại)"></div>
+
+      <!-- Compiler / Runner Console Panel -->
+      <div id="ideConsoleCard" class="ide-console-card shadow-sm">
+        <div class="d-flex flex-wrap justify-content-between align-items-center px-3 py-2 border-bottom border-secondary-subtle gap-2" style="background:#1e293b;">
+          <div class="d-flex align-items-center gap-2">
+            <ul class="nav nav-pills nav-fill small" role="tablist">
+              <li class="nav-item">
+                <button class="nav-link active py-1 px-2 text-light" id="consoleOutTab" data-bs-toggle="pill" data-bs-target="#consoleOutPane" type="button">
+                  <i class="bi bi-terminal me-1"></i>Output / Preview
+                </button>
+              </li>
+              <li class="nav-item">
+                <button class="nav-link py-1 px-2 text-light" id="consoleInTab" data-bs-toggle="pill" data-bs-target="#consoleInPane" type="button">
+                  <i class="bi bi-keyboard me-1"></i>Input (stdin)
+                </button>
+              </li>
+            </ul>
+            <span id="runnerEngineBadge" class="badge text-bg-secondary d-none"></span>
+            <span id="runnerMetaBadge" class="small text-secondary"></span>
+          </div>
+          <button type="button" id="clearConsoleBtn" class="btn btn-outline-secondary btn-sm py-0 px-2">Xóa</button>
+        </div>
+
+        <div class="tab-content">
+          <div class="tab-pane fade show active" id="consoleOutPane">
+            <pre id="consoleTextOutput" class="ide-console-output text-light"><span class="text-secondary">Nhấn "Run Code" (hoặc Ctrl+Enter) để biên dịch &amp; chạy file đang mở. Hỗ trợ đủ 6 ngôn ngữ: Python, JavaScript, PHP, C++, SQL, HTML/CSS.</span></pre>
+            <div id="consoleSqlOutput" class="ide-sql-table-wrap d-none"></div>
+            <iframe id="consoleHtmlPreview" class="ide-preview-iframe d-none" sandbox="allow-scripts"></iframe>
+          </div>
+          <div class="tab-pane fade p-2" id="consoleInPane">
+            <textarea id="consoleStdinInput" class="form-control form-control-sm bg-dark text-light border-secondary code-font" rows="4" placeholder="Nhập dữ liệu đầu vào (stdin) cho C++, Python, PHP hoặc prompt() trong JS..."></textarea>
+          </div>
         </div>
       </div>
 
       <!-- CRDT Real-time Sync Inspector (Collapsed by default) -->
-      <div class="card shadow-sm mt-3">
+      <div class="card shadow-sm mt-2">
         <div class="card-header bg-white d-flex justify-content-between align-items-center py-2">
           <span class="fw-semibold small">
             <i class="bi bi-diagram-3 text-primary me-1"></i>
@@ -130,10 +226,12 @@ HTML;
           </div>
         </div>
       </div>
-    </div>
+    </section>
 
-    <!-- Snapshots & Members Sidebar -->
-    <div class="col-lg-4">
+    <div id="resizerRight" class="ide-resizer ide-resizer-v" role="separator" aria-orientation="vertical" title="Kéo để chỉnh độ rộng cột Snapshots &amp; Thành viên (nhấp đúp để đặt lại)"></div>
+
+    <!-- Right: Snapshots & Members Sidebar -->
+    <aside id="ideRightPane" class="ide-pane ide-pane-right">
       <!-- Save Snapshot Card -->
       <div class="card shadow-sm mb-3">
         <div class="card-header bg-white fw-bold">
@@ -151,7 +249,7 @@ HTML;
             <div class="alert alert-secondary py-2 small">Bạn đang ở chế độ Chỉ xem (Viewer).</div>
           <?php endif; ?>
 
-          <div id="snapshotListContainer" style="max-height:300px;overflow-y:auto;">
+          <div id="snapshotListContainer" style="max-height:320px;overflow-y:auto;">
             <?php if (empty($snapshots)): ?>
               <div class="text-muted small">Chưa có Snapshot nào.</div>
             <?php else: ?>
@@ -193,7 +291,7 @@ HTML;
       <!-- Room Members Card -->
       <div class="card shadow-sm">
         <div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center">
-          <span><i class="bi bi-people text-primary me-1"></i>Thành viên phòng (<?= count($members) ?>)</span>
+          <span><i class="bi bi-people text-primary me-1"></i>Thành viên (<?= count($members) ?>)</span>
           <?php if ($isOwnerFlag): ?>
             <a href="<?= e(url('rooms/' . $room['room_code'] . '/settings')) ?>" class="small text-decoration-none">+ Mời</a>
           <?php endif; ?>
@@ -212,7 +310,7 @@ HTML;
           <?php endforeach; ?>
         </ul>
       </div>
-    </div>
+    </aside>
   </div>
 </div>
 
@@ -253,8 +351,13 @@ HTML;
 $editorConfigJson = json_encode([
     'roomCode' => $room['room_code'],
     'roomTitle' => $room['title'],
-    'fileExt' => $room['file_ext'],
-    'codemirrorMode' => $room['codemirror_mode'],
+    'fileExt' => $activeFileExt,
+    'codemirrorMode' => $activeCmMode,
+    'languageSlug' => $activeLangSlug,
+    'activeFileId' => $activeFileId,
+    'activeFileName' => $activeFileName,
+    'activeFilePath' => $activeFilePathStr,
+    'roomFiles' => $roomFiles ?? [],
     'canEdit' => $canEdit,
     'isOwner' => $isOwnerFlag,
     'isArchived' => $isArchivedFlag,
@@ -269,6 +372,7 @@ $editorConfigJson = json_encode([
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
 $crdtJsUrl = e(asset('js/crdt_lseq.js'));
+$runnerJsUrl = e(asset('js/code_runner.js'));
 $editorJsUrl = e(asset('js/editor_app.js'));
 
 $extraScriptsHtml = <<<HTML
@@ -285,6 +389,7 @@ $extraScriptsHtml = <<<HTML
 window.CODESYNC_EDITOR_CONFIG = {$editorConfigJson};
 </script>
 <script src="{$crdtJsUrl}"></script>
+<script src="{$runnerJsUrl}"></script>
 <script src="{$editorJsUrl}"></script>
 HTML;
 ?>
