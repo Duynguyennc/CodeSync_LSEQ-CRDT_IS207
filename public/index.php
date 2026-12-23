@@ -71,6 +71,7 @@ $router->post('/api/rooms/{code}/files/{id}/save', [ApiController::class, 'saveF
 $router->post('/api/rooms/{code}/files/{id}/rename', [ApiController::class, 'renameFileNode']);
 $router->post('/api/rooms/{code}/files/{id}/delete', [ApiController::class, 'deleteFileNode']);
 $router->post('/api/rooms/{code}/run', [ApiController::class, 'runCode']);
+$router->post('/api/rooms/{code}/ai-assist', [ApiController::class, 'aiAssist']);
 $router->get('/api/rooms/{code}/snapshots', [ApiController::class, 'listSnapshots']);
 $router->post('/api/rooms/{code}/snapshots', [ApiController::class, 'saveSnapshot']);
 $router->get('/api/snapshots/{id}', [ApiController::class, 'getSnapshot']);

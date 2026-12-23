@@ -71,6 +71,8 @@
   const consoleTextOutputEl = document.getElementById('consoleTextOutput');
   const consoleSqlOutputEl = document.getElementById('consoleSqlOutput');
   const consoleHtmlPreviewEl = document.getElementById('consoleHtmlPreview');
+  const consolePreviewLogsEl = document.getElementById('consolePreviewLogs');
+  const openPreviewTabBtn = document.getElementById('openPreviewTabBtn');
   const consoleStdinInputEl = document.getElementById('consoleStdinInput');
   const runnerEngineBadgeEl = document.getElementById('runnerEngineBadge');
   const runnerMetaBadgeEl = document.getElementById('runnerMetaBadge');
@@ -87,6 +89,8 @@
   const expandedFolders = new Set();
   let autoSaveTimer = null;
   let isDirtyFile = false;
+  let lastConsoleSummary = '';
+  let lastPreviewHtml = '';
 
   // Auto-expand folders containing the initially active file
   (function expandAncestors() {
@@ -1552,6 +1556,14 @@
       consoleHtmlPreviewEl.classList.add('d-none');
       consoleHtmlPreviewEl.srcdoc = '';
     }
+    if (consolePreviewLogsEl) {
+      consolePreviewLogsEl.classList.add('d-none');
+      consolePreviewLogsEl.innerHTML = '';
+    }
+    if (openPreviewTabBtn) {
+      openPreviewTabBtn.classList.add('d-none');
+    }
+    lastPreviewHtml = '';
   }
 
   async function executeActiveCode() {
@@ -1616,8 +1628,12 @@
       if (result.mode === 'html' && consoleHtmlPreviewEl) {
         if (consoleTextOutputEl) consoleTextOutputEl.classList.add('d-none');
         consoleHtmlPreviewEl.classList.remove('d-none');
-        consoleHtmlPreviewEl.srcdoc = result.html || '';
+        lastPreviewHtml = result.html || '';
+        consoleHtmlPreviewEl.srcdoc = lastPreviewHtml;
+        if (openPreviewTabBtn) openPreviewTabBtn.classList.remove('d-none');
+        lastConsoleSummary = 'HTML/CSS preview rendered.';
       } else if (result.mode === 'sql' && consoleSqlOutputEl) {
+        lastConsoleSummary = result.stderr || (result.stdout || '') || (Array.isArray(result.tables) ? `SQL trả về ${result.tables.length} bảng.` : '');
         if (result.stderr) {
           if (consoleTextOutputEl) {
             consoleTextOutputEl.innerHTML = `<span class="text-danger">${escapeHtml(result.stderr)}</span>`;
@@ -1646,6 +1662,7 @@
           consoleTextOutputEl.innerHTML = `<span class="text-success">${escapeHtml(result.stdout || 'Thực thi thành công.')}</span>`;
         }
       } else if (consoleTextOutputEl) {
+        lastConsoleSummary = [result.stdout || '', result.stderr || ''].filter(Boolean).join('\n');
         let htmlOut = '';
         if (result.stdout) {
           htmlOut += escapeHtml(result.stdout);
@@ -1656,6 +1673,7 @@
         consoleTextOutputEl.innerHTML = htmlOut || '<span class="text-secondary">(Không có output)</span>';
       }
     } catch (err) {
+      lastConsoleSummary = err && err.message ? err.message : 'Lỗi không xác định khi chạy code.';
       if (consoleTextOutputEl) {
         consoleTextOutputEl.innerHTML = `<span class="text-danger">${escapeHtml(err && err.message ? err.message : 'Lỗi không xác định khi chạy code.')}</span>`;
       }
@@ -1674,9 +1692,37 @@
       'Cmd-Enter': executeActiveCode,
     });
   }
+  if (openPreviewTabBtn) {
+    openPreviewTabBtn.addEventListener('click', () => {
+      if (!lastPreviewHtml) return;
+      const blob = new Blob([lastPreviewHtml], { type: 'text/html;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    });
+  }
+
+  window.addEventListener('message', (ev) => {
+    if (!consoleHtmlPreviewEl || ev.source !== consoleHtmlPreviewEl.contentWindow) return;
+    if (!ev.data || ev.data.type !== 'codesync_preview_log' || !consolePreviewLogsEl) return;
+    const level = String(ev.data.level || 'log');
+    const text = String(ev.data.text || '');
+    consolePreviewLogsEl.classList.remove('d-none');
+    const line = document.createElement('div');
+    const cls = level === 'error' ? 'text-danger' : (level === 'warn' ? 'text-warning' : 'text-info');
+    line.className = cls;
+    line.textContent = `[preview:${level}] ${text}`;
+    consolePreviewLogsEl.appendChild(line);
+    consolePreviewLogsEl.scrollTop = consolePreviewLogsEl.scrollHeight;
+    if (level === 'error') {
+      lastConsoleSummary = (lastConsoleSummary ? lastConsoleSummary + '\n' : '') + `[Preview JS Error] ${text}`;
+    }
+  });
+
   if (clearConsoleBtn) {
     clearConsoleBtn.addEventListener('click', () => {
       resetConsoleViews();
+      lastConsoleSummary = '';
       if (runnerEngineBadgeEl) runnerEngineBadgeEl.classList.add('d-none');
       if (runnerMetaBadgeEl) runnerMetaBadgeEl.textContent = '';
     });
@@ -1924,9 +1970,95 @@
     });
 
     applyLayout(false);
+
+    return {
+      ensureRightPaneOpen: () => {
+        if (state.rightCollapsed) {
+          state.rightCollapsed = false;
+          applyLayout(true);
+        }
+        const aiTabBtn = document.getElementById('paneAiTab');
+        if (aiTabBtn && window.bootstrap && window.bootstrap.Tab) {
+          window.bootstrap.Tab.getOrCreateInstance(aiTabBtn).show();
+        } else if (aiTabBtn) {
+          aiTabBtn.click();
+        }
+      },
+    };
   }
 
-  initResizableWorkspace();
+  const workspaceApi = initResizableWorkspace();
+
+  if (window.CodeSyncAI) {
+    if (cm && typeof window.CodeSyncAI.registerAutocomplete === 'function') {
+      window.CodeSyncAI.registerAutocomplete(cm, () => activeLanguageSlug);
+    }
+    const aiInstance = window.CodeSyncAI.init({
+      roomCode: cfg.roomCode,
+      apiBase: cfg.apiBase,
+      csrfToken: cfg.csrfToken,
+      canEdit: Boolean(cfg.canEdit),
+      aiConfigured: Boolean(cfg.aiConfigured),
+      aiModel: cfg.aiModel || 'gemini-3.5-flash',
+      getCode: () => getEditorText(),
+      getSelection: () => (cm ? cm.getSelection() : ''),
+      applyCode: (snippet, opts = {}) => {
+        if (!cfg.canEdit) return null;
+        const currentCode = getEditorText();
+        const hasSelection = cm ? cm.somethingSelected() : false;
+        const decision = typeof window.CodeSyncAI.decideSmartApply === 'function'
+          ? window.CodeSyncAI.decideSmartApply({
+              currentCode,
+              snippet,
+              hasSelection,
+              languageSlug: activeLanguageSlug,
+              mode: opts.mode || 'auto',
+              action: opts.action || 'chat',
+            })
+          : { appliedMode: 'insert', buttonLabel: 'Đã chèn', summary: 'Đã chèn thêm vào Editor (Ctrl+Z để hoàn tác).' };
+
+        if (cm) {
+          cm.focus();
+          if (decision.appliedMode === 'replace_all') {
+            const lastLine = Math.max(0, cm.lineCount() - 1);
+            const lastCh = cm.getLine(lastLine).length;
+            cm.replaceRange(snippet, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh }, '+ai-replace');
+          } else if (decision.appliedMode === 'selection') {
+            cm.replaceSelection(snippet, 'around');
+          } else if (decision.appliedMode === 'replace_block' && decision.range) {
+            const { startLine, endLine, endCh } = decision.range;
+            cm.replaceRange(snippet, { line: startLine, ch: 0 }, { line: endLine, ch: endCh }, '+ai-replace');
+          } else {
+            const cur = cm.getCursor();
+            cm.replaceRange('\n' + snippet + '\n', cur, cur, '+ai-insert');
+          }
+        } else if (textareaEl) {
+          if (decision.appliedMode === 'replace_all') {
+            textareaEl.value = snippet;
+          } else {
+            textareaEl.value += '\n' + snippet + '\n';
+          }
+        }
+
+        if (decision.summary) {
+          showToast(decision.summary, 'success');
+        }
+        return decision;
+      },
+      getFileName: () => activeFileName,
+      getLanguageSlug: () => activeLanguageSlug,
+      getLastConsoleText: () => lastConsoleSummary,
+      ensureRightPaneOpen: () => {
+        if (workspaceApi && workspaceApi.ensureRightPaneOpen) {
+          workspaceApi.ensureRightPaneOpen();
+        }
+      },
+    });
+    if (cm && aiInstance && typeof aiInstance.updateContextInfo === 'function') {
+      cm.on('cursorActivity', () => aiInstance.updateContextInfo());
+    }
+  }
+
   renderTree();
   renderInspector();
   updateConnectionUI();

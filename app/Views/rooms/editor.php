@@ -15,6 +15,7 @@ $activeBadgeColor = (string)($activeFile['badge_color'] ?? $room['badge_color'])
 $extraHeadHtml = <<<HTML
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.min.css" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/theme/material-darker.min.css" />
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/addon/hint/show-hint.min.css" />
 HTML;
 ?>
 
@@ -47,6 +48,10 @@ HTML;
       <div class="d-flex flex-wrap align-items-center gap-2">
         <button type="button" id="runCodeBtn" class="btn btn-success btn-sm fw-semibold" title="Chạy / Biên dịch file đang mở">
           <i class="bi bi-play-fill me-1"></i>Run Code
+        </button>
+
+        <button type="button" id="openAiTabBtn" class="btn btn-outline-info btn-sm fw-semibold" title="Mở trợ lý AI (Gemini / Offline Helper)">
+          <i class="bi bi-stars me-1"></i>AI
         </button>
 
         <select id="networkDelaySelect" class="form-select form-select-sm w-auto" title="Giả lập độ trễ mạng phân tán">
@@ -162,23 +167,28 @@ HTML;
       <!-- Compiler / Runner Console Panel -->
       <div id="ideConsoleCard" class="ide-console-card shadow-sm">
         <div class="d-flex flex-wrap justify-content-between align-items-center px-3 py-2 border-bottom border-secondary-subtle gap-2" style="background:#1e293b;">
-          <div class="d-flex align-items-center gap-2">
-            <ul class="nav nav-pills nav-fill small" role="tablist">
+          <div class="d-flex flex-wrap align-items-center gap-2">
+            <ul class="nav nav-pills small flex-nowrap" role="tablist">
               <li class="nav-item">
-                <button class="nav-link active py-1 px-2 text-light" id="consoleOutTab" data-bs-toggle="pill" data-bs-target="#consoleOutPane" type="button">
+                <button class="nav-link active py-1 px-2 text-light text-nowrap" id="consoleOutTab" data-bs-toggle="pill" data-bs-target="#consoleOutPane" type="button">
                   <i class="bi bi-terminal me-1"></i>Output / Preview
                 </button>
               </li>
               <li class="nav-item">
-                <button class="nav-link py-1 px-2 text-light" id="consoleInTab" data-bs-toggle="pill" data-bs-target="#consoleInPane" type="button">
+                <button class="nav-link py-1 px-2 text-light text-nowrap" id="consoleInTab" data-bs-toggle="pill" data-bs-target="#consoleInPane" type="button">
                   <i class="bi bi-keyboard me-1"></i>Input (stdin)
                 </button>
               </li>
             </ul>
-            <span id="runnerEngineBadge" class="badge text-bg-secondary d-none"></span>
-            <span id="runnerMetaBadge" class="small text-secondary"></span>
+            <span id="runnerEngineBadge" class="badge text-bg-secondary d-none text-nowrap"></span>
+            <span id="runnerMetaBadge" class="small text-secondary text-nowrap"></span>
           </div>
-          <button type="button" id="clearConsoleBtn" class="btn btn-outline-secondary btn-sm py-0 px-2">Xóa</button>
+          <div class="d-flex align-items-center gap-1 flex-shrink-0">
+            <button type="button" id="openPreviewTabBtn" class="btn btn-outline-info btn-sm py-0 px-2 d-none text-nowrap" title="Mở HTML Preview ở tab mới">
+              <i class="bi bi-box-arrow-up-right me-1"></i>Mở rộng
+            </button>
+            <button type="button" id="clearConsoleBtn" class="btn btn-outline-secondary btn-sm py-0 px-2 text-nowrap">Xóa</button>
+          </div>
         </div>
 
         <div class="tab-content">
@@ -186,6 +196,7 @@ HTML;
             <pre id="consoleTextOutput" class="ide-console-output text-light"><span class="text-secondary">Nhấn "Run Code" (hoặc Ctrl+Enter) để biên dịch &amp; chạy file đang mở. Hỗ trợ đủ 6 ngôn ngữ: Python, JavaScript, PHP, C++, SQL, HTML/CSS.</span></pre>
             <div id="consoleSqlOutput" class="ide-sql-table-wrap d-none"></div>
             <iframe id="consoleHtmlPreview" class="ide-preview-iframe d-none" sandbox="allow-scripts"></iframe>
+            <div id="consolePreviewLogs" class="border-top border-secondary-subtle px-2 py-1 small code-font d-none" style="background:#0b1220;max-height:110px;overflow-y:auto;"></div>
           </div>
           <div class="tab-pane fade p-2" id="consoleInPane">
             <textarea id="consoleStdinInput" class="form-control form-control-sm bg-dark text-light border-secondary code-font" rows="4" placeholder="Nhập dữ liệu đầu vào (stdin) cho C++, Python, PHP hoặc prompt() trong JS..."></textarea>
@@ -230,8 +241,23 @@ HTML;
 
     <div id="resizerRight" class="ide-resizer ide-resizer-v" role="separator" aria-orientation="vertical" title="Kéo để chỉnh độ rộng cột Snapshots &amp; Thành viên (nhấp đúp để đặt lại)"></div>
 
-    <!-- Right: Snapshots & Members Sidebar -->
+    <!-- Right: 2-Tab Panel (Snapshots & Members | AI Assistant) -->
     <aside id="ideRightPane" class="ide-pane ide-pane-right">
+      <ul class="nav nav-tabs nav-fill small mb-2" id="rightPaneTabs" role="tablist">
+        <li class="nav-item" role="presentation">
+          <button class="nav-link active py-1 px-2 fw-semibold" id="paneInfoTab" data-bs-toggle="tab" data-bs-target="#paneInfoBody" type="button" role="tab">
+            <i class="bi bi-clock-history me-1"></i>Snapshots
+          </button>
+        </li>
+        <li class="nav-item" role="presentation">
+          <button class="nav-link py-1 px-2 fw-semibold" id="paneAiTab" data-bs-toggle="tab" data-bs-target="#paneAiBody" type="button" role="tab">
+            <i class="bi bi-stars text-info me-1"></i>AI Assistant
+          </button>
+        </li>
+      </ul>
+
+      <div class="tab-content" id="rightPaneTabContent">
+        <div class="tab-pane fade show active" id="paneInfoBody" role="tabpanel">
       <!-- Save Snapshot Card -->
       <div class="card shadow-sm mb-3">
         <div class="card-header bg-white fw-bold">
@@ -310,6 +336,49 @@ HTML;
           <?php endforeach; ?>
         </ul>
       </div>
+        </div>
+
+        <div class="tab-pane fade" id="paneAiBody" role="tabpanel">
+          <div class="card shadow-sm ai-panel-card">
+            <div class="card-header bg-dark text-light py-2 px-2 d-flex align-items-center justify-content-between gap-2 overflow-hidden">
+              <span class="fw-semibold small text-nowrap"><i class="bi bi-stars text-info me-1"></i>AI Assistant</span>
+              <div class="d-flex align-items-center gap-1 min-w-0">
+                <span id="aiModeBadge" class="badge text-bg-secondary"><?= GEMINI_API_KEY !== '' ? 'Gemini Ready' : 'Offline Helper' ?></span>
+                <button type="button" id="aiClearBtn" class="btn btn-outline-light btn-xs flex-shrink-0" title="Xóa lịch sử chat AI">
+                  <i class="bi bi-trash"></i>
+                </button>
+              </div>
+            </div>
+
+            <div class="px-2 pt-2 pb-1 border-bottom bg-white">
+              <div class="d-flex flex-wrap gap-1 mb-2">
+                <button type="button" class="btn btn-outline-primary btn-sm ai-quick-btn" data-action="explain"><i class="bi bi-lightbulb me-1"></i>Giải thích</button>
+                <button type="button" class="btn btn-outline-danger btn-sm ai-quick-btn" data-action="debug"><i class="bi bi-bug me-1"></i>Sửa lỗi</button>
+                <button type="button" class="btn btn-outline-success btn-sm ai-quick-btn" data-action="complete"><i class="bi bi-magic me-1"></i>Viết tiếp</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm ai-quick-btn" data-action="optimize"><i class="bi bi-speedometer2 me-1"></i>Tối ưu</button>
+              </div>
+              <div class="d-flex align-items-center justify-content-between gap-2 small pb-1">
+                <div id="aiContextInfo" class="text-muted text-truncate" style="font-size:11px;"></div>
+                <label class="form-check-label d-flex align-items-center gap-1 text-nowrap mb-0" style="font-size:11px;cursor:pointer;">
+                  <input type="checkbox" id="aiIncludeConsoleCheck" class="form-check-input mt-0" checked />
+                  Kèm Console
+                </label>
+              </div>
+            </div>
+
+            <div id="aiChatMessages" class="ai-chat-messages"></div>
+
+            <form id="aiChatForm" class="p-2 border-top bg-white">
+              <div class="input-group input-group-sm">
+                <textarea id="aiPromptInput" class="form-control" rows="1" placeholder="Hỏi về code... (Enter gửi)"></textarea>
+                <button type="submit" id="aiSendBtn" class="btn btn-primary fw-semibold px-3" title="Gửi câu hỏi">
+                  <i class="bi bi-send-fill"></i>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
     </aside>
   </div>
 </div>
@@ -369,14 +438,18 @@ $editorConfigJson = json_encode([
     'baseUrl' => url(''),
     'apiBase' => rtrim(url(''), '/') . '/api',
     'csrfToken' => Auth::csrfToken(),
+    'aiConfigured' => (GEMINI_API_KEY !== ''),
+    'aiModel' => GEMINI_MODEL,
 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
 $crdtJsUrl = e(asset('js/crdt_lseq.js'));
 $runnerJsUrl = e(asset('js/code_runner.js'));
+$aiJsUrl = e(asset('js/ai_assistant.js'));
 $editorJsUrl = e(asset('js/editor_app.js'));
 
 $extraScriptsHtml = <<<HTML
 <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/lib/codemirror.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/addon/hint/show-hint.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/python/python.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/javascript/javascript.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/codemirror@5.65.16/mode/clike/clike.min.js"></script>
@@ -390,6 +463,7 @@ window.CODESYNC_EDITOR_CONFIG = {$editorConfigJson};
 </script>
 <script src="{$crdtJsUrl}"></script>
 <script src="{$runnerJsUrl}"></script>
+<script src="{$aiJsUrl}"></script>
 <script src="{$editorJsUrl}"></script>
 HTML;
 ?>
